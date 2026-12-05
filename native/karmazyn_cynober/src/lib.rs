@@ -1,9 +1,12 @@
-//! Klient Cynober-Secure-1.2 — natywny odpowiednik `DBase/cynober_client.py`.
+//! Klient Cynober-Secure-1.3 — natywny odpowiednik `DBase/cynober_client.py`.
 //!
 //! ```text
 //! TCP (L0) → caps (JSON, sort_keys) → anty-replay (ts ±300 s, session_id)
-//!          → klucz sesji: HSS (Ring-LWE, proto|standard|production) albo ECDH (X25519)
-//!            [+ KARM_PSK: key = SHA-256(key ‖ psk)]
+//!          → KEM: HSS (Ring-LWE, proto|standard|production) albo ECDH (X25519)
+//!          → auth 1.3: podpisy Ed25519 nad transkryptem fazy 0–1, pinning serwera
+//!            klucz = HKDF(sól z KARM_PSK, KEM, transkrypt)  — `identity.rs`,
+//!            `DBase/docs/CYNOBER_IDENTITY.md`
+//!            [1.2 tylko przy CYNOBER_ALLOW_UNAUTH=1: key = SHA-256(key ‖ psk)]
 //!            PSK i profil HSS: środowisko, a gdy puste — aktywny profil
 //!            w `{data_home}/client.json` (na płycie `/data/cynober/client.json`,
 //!            obok `master.key`). Brak pliku = ECDH.
@@ -22,6 +25,7 @@
 //! obsługiwany: klient nie ogłasza go w caps.
 
 pub mod hss;
+pub mod identity;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -35,9 +39,11 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const PROTO_VERSION: &str = "Cynober-Secure-1.2";
+pub const PROTO_VERSION: &str = "Cynober-Secure-1.3";
+/// 1.0 (legacy, bez HSL i anty-replay) klient natywny odrzuca.
 pub const SUPPORTED_VERSIONS: [&str; 3] =
-    ["Cynober-Secure-1.2", "Cynober-Secure-1.1", "Cynober-Secure-1.0"];
+    ["Cynober-Secure-1.3", "Cynober-Secure-1.2", "Cynober-Secure-1.1"];
+const HSL_PROTO_VERSIONS: [&str; 2] = ["Cynober-Secure-1.3", "Cynober-Secure-1.2"];
 pub const HSL_VERSION: &str = "HSL-1.1";
 pub const HSL_TASK: &str = "cynober-rpc";
 pub const HSL_PRISMS: [&str; 1] = ["karminql"];
@@ -111,7 +117,7 @@ fn recv_frame<R: Read>(r: &mut R) -> Result<Vec<u8>> {
 
 /// `_send_json`: klucze posortowane (BTreeMap), separatory jak w Pythonie
 /// nie mają znaczenia dla parsera po drugiej stronie.
-fn to_sorted_json(v: &Value) -> Vec<u8> {
+pub(crate) fn to_sorted_json(v: &Value) -> Vec<u8> {
     fn sort(v: &Value) -> Value {
         match v {
             Value::Object(m) => {
@@ -161,28 +167,45 @@ fn write_sorted(v: &Value, out: &mut Vec<u8>) {
     }
 }
 
-fn send_json(s: &mut TcpStream, v: &Value) -> Result<()> {
-    send_frame(s, &to_sorted_json(v))
+fn log_frame(log: &mut Vec<u8>, body: &[u8]) {
+    log.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    log.extend_from_slice(body);
 }
 
-fn recv_json(s: &mut TcpStream) -> Result<Value> {
+/// Wysyła ramkę i dopisuje ją do transkryptu.
+fn send_logged(s: &mut TcpStream, log: &mut Vec<u8>, body: &[u8]) -> Result<()> {
+    send_frame(s, body)?;
+    log_frame(log, body);
+    Ok(())
+}
+
+/// Odbiera ramkę JSON i dopisuje surowe bajty do transkryptu.
+fn recv_logged(s: &mut TcpStream, log: &mut Vec<u8>) -> Result<Value> {
     let raw = recv_frame(s)?;
+    log_frame(log, &raw);
     serde_json::from_slice(&raw).map_err(|e| Error(format!("JSON: {e}")))
+}
+
+fn allow_unauth() -> bool {
+    matches!(
+        env_nonempty("CYNOBER_ALLOW_UNAUTH").map(|v| v.to_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
 }
 
 // ── kryptografia ─────────────────────────────────────────────────────────
 
-fn random<const N: usize>() -> Result<[u8; N]> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N]> {
     let mut b = [0u8; N];
     getrandom::getrandom(&mut b).map_err(|e| Error(format!("losowość: {e}")))?;
     Ok(b)
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn unhex(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn unhex(s: &str) -> Result<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return err("hex: nieparzysta długość");
     }
@@ -212,7 +235,7 @@ fn open(key: &[u8; 32], data: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| Error("AES-GCM: zły klucz albo uszkodzona ramka (InvalidTag)".into()))
 }
 
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC dowolny klucz");
     m.update(msg);
     m.finalize().into_bytes().into()
@@ -236,7 +259,7 @@ fn ecdh_key(shared: &[u8]) -> [u8; 32] {
     out
 }
 
-fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     let mut h = Sha256::new();
     for p in parts {
         h.update(p);
@@ -246,7 +269,7 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 
 // ── tożsamość węzła ──────────────────────────────────────────────────────
 
-fn env_nonempty(k: &str) -> Option<String> {
+pub(crate) fn env_nonempty(k: &str) -> Option<String> {
     std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
@@ -265,10 +288,12 @@ pub fn data_home() -> PathBuf {
 /// PSK i profil HSS z aktywnego profilu `client.json` (jak
 /// `cynober_client_config.apply_profile_secrets`). Sekcja `server` nie jest
 /// sekretem klienta. Brak pliku, zły JSON albo brak klucza = puste.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct ClientSecrets {
     psk: Option<String>,
     hss_profile: Option<String>,
+    /// Przypięty klucz serwera (pk hex albo node_id) — Cynober-Secure-1.3.
+    server_pk: Option<String>,
 }
 
 fn text_field(v: &Value, key: &str) -> Option<String> {
@@ -281,20 +306,21 @@ fn text_field(v: &Value, key: &str) -> Option<String> {
 
 fn client_secrets_from_value(v: &Value) -> ClientSecrets {
     let Some(profiles) = v.get("profiles").and_then(Value::as_object) else {
-        return ClientSecrets { psk: None, hss_profile: None };
+        return ClientSecrets::default();
     };
     let active = v.get("active").and_then(Value::as_str).unwrap_or("lokalny");
     let Some(profile) = profiles.get(active) else {
-        return ClientSecrets { psk: None, hss_profile: None };
+        return ClientSecrets::default();
     };
     ClientSecrets {
         psk: text_field(profile, "psk"),
         hss_profile: text_field(profile, "hss_profile").map(|s| s.to_lowercase()),
+        server_pk: text_field(profile, "server_pk").map(|s| s.to_lowercase()),
     }
 }
 
 fn load_client_secrets(home: &Path) -> ClientSecrets {
-    let empty = ClientSecrets { psk: None, hss_profile: None };
+    let empty = ClientSecrets::default();
     let Ok(raw) = std::fs::read(home.join("client.json")) else {
         return empty;
     };
@@ -486,6 +512,18 @@ pub struct SessionInfo {
     pub node_local: String,
     pub node_remote: String,
     pub remote_version: String,
+    /// Serwer uwierzytelniony podpisem (1.3); `None` = sesja 1.2 bez tożsamości.
+    pub server: Option<PeerIdentity>,
+}
+
+/// Kim jest serwer po fazie auth 1.3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerIdentity {
+    pub node_id: String,
+    /// `k1:xxxx-…` — do pokazania człowiekowi.
+    pub fingerprint: String,
+    /// self | profil | znany | tofu
+    pub source: String,
 }
 
 /// Sesja RPC przez tunel HSS/ECDH + HSL.
@@ -647,7 +685,14 @@ fn recv_hsl(s: &mut TcpStream, key: &[u8; 32], aad: &[u8]) -> Result<Value> {
 
 impl Client {
     /// Połączenie + handshake + HSL. `timeout` dotyczy odczytów i zapisów.
+    /// Serwer musi się podpisać (1.3); nieznany serwer bez pinu = odmowa,
+    /// chyba że `CYNOBER_TOFU=accept`. Interaktywnie: [`Client::connect_with`].
     pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<Client> {
+        Self::connect_with(host, port, timeout, &identity::Trust::default())
+    }
+
+    /// Jak [`Client::connect`], z zasadami zaufania do serwera (pin, pytanie TOFU).
+    pub fn connect_with(host: &str, port: u16, timeout: Duration, trust: &identity::Trust<'_>) -> Result<Client> {
         let addr = (host, port)
             .to_socket_addrs()
             .map_err(|e| Error(format!("{host}:{port}: {e}")))?
@@ -658,11 +703,13 @@ impl Client {
         s.set_read_timeout(Some(timeout))?;
         s.set_write_timeout(Some(timeout))?;
         s.set_nodelay(true)?;
+        let address = format!("{host}:{port}");
 
-        // Plik obok master.key wypełnia puste KARM_PSK / KARM_HSS_PROFILE.
+        // Plik obok master.key wypełnia puste KARM_PSK / KARM_HSS_PROFILE / CYNOBER_SERVER_PK.
         // Brak pliku i puste środowisko zostawiają ECDH (`proto` nie jest HSS).
         let env_psk = std::env::var("KARM_PSK").ok();
         let env_hss = std::env::var("KARM_HSS_PROFILE").ok();
+        let env_pk = std::env::var("CYNOBER_SERVER_PK").ok();
         let file = load_client_secrets(&data_home());
         let psk = pick(env_psk.as_deref(), file.psk.as_deref())
             .unwrap_or("")
@@ -670,40 +717,68 @@ impl Client {
         let hss_profile = hss::profile_from_name(
             pick(env_hss.as_deref(), file.hss_profile.as_deref()).unwrap_or(""),
         );
+        let trust = identity::Trust {
+            expected: trust
+                .expected
+                .clone()
+                .or_else(|| pick(env_pk.as_deref(), file.server_pk.as_deref()).map(str::to_string)),
+            prompt: trust.prompt,
+        };
         let crypto = caps_crypto(hss_profile);
         let local_ts = now_f64();
         let session_id = hex(&random::<8>()?);
-        let local_id = node_id();
-        let local_caps = json!({
-            "version": PROTO_VERSION,
+        // Transkrypt 1.3: ramki fazy 0–1 z nagłówkiem długości, w kolejności protokołu.
+        let mut log: Vec<u8> = Vec::new();
+
+        // Faza 0: serwer mówi pierwszy — klient zna jego wersję, zanim wyśle swoje caps.
+        let raw = recv_frame(&mut s)?;
+        log_frame(&mut log, &raw);
+        let mut remote_caps: Value = serde_json::from_slice(&raw).map_err(|e| Error(format!("JSON: {e}")))?;
+        if let Some(e) = remote_caps.get("error") {
+            return err(format!("Serwer: {e}"));
+        }
+        let remote_ver = remote_caps.get("version").and_then(Value::as_str).unwrap_or("").to_string();
+        if !SUPPORTED_VERSIONS.contains(&remote_ver.as_str()) {
+            return err(format!("Niezgodna wersja protokołu: {remote_ver:?}"));
+        }
+        let authed = remote_ver == PROTO_VERSION;
+        if !authed {
+            if identity::KnownNodes::load()?.by_address(&address).is_some() {
+                return err(format!(
+                    "Serwer {address} był już uwierzytelniony, a teraz mówi {remote_ver} bez podpisu — możliwy downgrade. Połączenie odrzucone."
+                ));
+            }
+            if !allow_unauth() {
+                return err(format!(
+                    "Serwer {remote_ver} nie uwierzytelnia węzła (wymagane {PROTO_VERSION}). CYNOBER_ALLOW_UNAUTH=1 tylko w labie."
+                ));
+            }
+        }
+        let mut local_caps = json!({
+            "version": if authed { PROTO_VERSION } else { remote_ver.as_str() },
             "crypto": crypto,
             "hsl": HSL_VERSION,
-            "node_id": local_id,
             "ts": local_ts,
             "session_id": session_id,
             "features": FEATURES,
         });
-
-        // Faza 0: serwer mówi pierwszy
-        let remote_caps = recv_json(&mut s)?;
-        if let Some(e) = remote_caps.get("error") {
-            return err(format!("Serwer: {e}"));
+        if authed {
+            local_caps["auth"] = json!(identity::SUPPORTED_ALGS);
+        } else {
+            local_caps["node_id"] = Value::from(node_id());
         }
-        send_json(&mut s, &local_caps)?;
-        let remote_ver = remote_caps.get("version").and_then(Value::as_str).unwrap_or("").to_string();
-        if !SUPPORTED_VERSIONS.contains(&remote_ver.as_str()) || remote_ver == "Cynober-Secure-1.0" {
-            return err(format!("Niezgodna wersja protokołu: {remote_ver:?}"));
-        }
+        send_logged(&mut s, &mut log, &to_sorted_json(&local_caps))?;
         validate_remote(local_ts, &remote_caps)?;
 
-        // Faza 1: klucz sesji
+        // Faza 1: klucz KEM
         let mode = select_mode(&crypto, &remote_caps)?;
-        let mut key = match mode {
+        let kem_key = match mode {
             "hss" => {
                 let p = hss_profile.expect("hss ogłoszony tylko z profilem");
                 let (init, pk) = hss::Initiator::new(p).map_err(Error)?;
-                send_json(&mut s, &json!({"mode": "hss", "pubkey": hex(&pk), "hss_profile": p.name}))?;
-                let resp = recv_json(&mut s)?;
+                let msg = json!({"mode": "hss", "pubkey": hex(&pk), "hss_profile": p.name});
+                send_logged(&mut s, &mut log, &to_sorted_json(&msg))?;
+                let resp = recv_logged(&mut s, &mut log)?;
                 if let Some(e) = resp.get("error") {
                     return err(format!("Serwer: {e}"));
                 }
@@ -713,8 +788,9 @@ impl Client {
             _ => {
                 let secret = x25519_dalek::StaticSecret::from(random::<32>()?);
                 let public = x25519_dalek::PublicKey::from(&secret);
-                send_json(&mut s, &json!({"mode": "ecdh", "pubkey": hex(public.as_bytes())}))?;
-                let resp = recv_json(&mut s)?;
+                let msg = json!({"mode": "ecdh", "pubkey": hex(public.as_bytes())});
+                send_logged(&mut s, &mut log, &to_sorted_json(&msg))?;
+                let resp = recv_logged(&mut s, &mut log)?;
                 if let Some(e) = resp.get("error") {
                     return err(format!("Serwer: {e}"));
                 }
@@ -725,13 +801,62 @@ impl Client {
                 ecdh_key(shared.as_bytes())
             }
         };
-        if !psk.is_empty() {
-            key = sha256(&[&key, psk.as_bytes()]);
-        }
 
-        // Faza 2: HSL (1.2 po obu stronach i flaga hsl)
-        let remote_id = remote_caps.get("node_id").and_then(Value::as_str).unwrap_or("unknown").to_string();
-        let hsl = if remote_ver == PROTO_VERSION && remote_caps.get("hsl").is_some_and(|h| !h.is_null() && h != false) {
+        // Faza auth (1.3): serwer podpisuje się pierwszy, klient sprawdza i odpowiada.
+        let (key, local_id, remote_id, peer) = if authed {
+            let th = identity::transcript_hash(&log);
+            let (prk, k_auth) = identity::derive_keys(&kem_key, &th, psk.as_bytes());
+            let own = identity::load_or_create_identity()?;
+            let raw = recv_frame(&mut s)?;
+            let enc = raw
+                .strip_prefix(identity::AUTH_MAGIC)
+                .ok_or_else(|| Error("Auth: oczekiwano ramki uwierzytelnienia".into()))?;
+            let a_s = open(&k_auth, enc, &identity::auth_aad("server")).map_err(|_| {
+                Error("Auth: nie da się odszyfrować ramki — PSK albo transkrypt niezgodny".into())
+            })?;
+            let remote_algs: Vec<String> = remote_caps
+                .get("auth")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let algs: Vec<&str> = identity::SUPPORTED_ALGS
+                .iter()
+                .copied()
+                .filter(|a| remote_algs.iter().any(|r| r == a))
+                .collect();
+            if algs.is_empty() {
+                return err(format!("Brak wspólnego algorytmu podpisu (serwer: {remote_algs:?})"));
+            }
+            let peer_pk = identity::check_auth(&a_s, "server", &th, &algs)?;
+            let mut known = identity::KnownNodes::load()?;
+            let source = identity::check_server(&peer_pk, &address, &own, &trust, &mut known)?;
+            let a_c = identity::build_auth(&own, "client", &th);
+            let mut f = identity::AUTH_MAGIC.to_vec();
+            f.extend(seal(&k_auth, &a_c, &identity::auth_aad("client"))?);
+            send_frame(&mut s, &f)?;
+            let peer = PeerIdentity {
+                node_id: identity::node_id_of(&peer_pk),
+                fingerprint: identity::fingerprint(&peer_pk),
+                source: source.to_string(),
+            };
+            (identity::session_key(&prk, &th, &a_s, &a_c), own.node_id(), peer.node_id.clone(), Some(peer))
+        } else {
+            let mut k = kem_key;
+            if !psk.is_empty() {
+                k = sha256(&[&k, psk.as_bytes()]);
+            }
+            let remote_id = remote_caps.get("node_id").and_then(Value::as_str).unwrap_or("unknown").to_string();
+            let local_id = local_caps["node_id"].as_str().unwrap_or("").to_string();
+            (k, local_id, remote_id, None)
+        };
+        // HSL bierze node_id z caps — w 1.3 to node_id z kluczy, uwierzytelnione.
+        local_caps["node_id"] = Value::from(local_id.clone());
+        remote_caps["node_id"] = Value::from(remote_id.clone());
+
+        // Faza 2: HSL (1.2+ po obu stronach i flaga hsl)
+        let hsl = if HSL_PROTO_VERSIONS.contains(&remote_ver.as_str())
+            && remote_caps.get("hsl").is_some_and(|h| !h.is_null() && h != false)
+        {
             Some(Self::hsl_link(&mut s, &key, &local_caps, &remote_caps, &local_id, &remote_id)?)
         } else {
             None
@@ -747,6 +872,7 @@ impl Client {
             node_local: local_id,
             node_remote: remote_id,
             remote_version: remote_ver,
+            server: peer,
         };
         let kafs = remote_caps
             .get("features")
@@ -1092,7 +1218,7 @@ mod tests {
             "profiles": {"dom": {"psk": "cudzy", "hss_profile": "standard"}},
             "server": {"psk": "serwer", "hss_profile": "production"}
         }));
-        assert_eq!(foreign, ClientSecrets { psk: None, hss_profile: None });
+        assert_eq!(foreign, ClientSecrets::default());
         let no_hss = client_secrets_from_value(&json!({
             "profiles": {"lokalny": {"psk": ""}}
         }));
@@ -1107,7 +1233,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let missing = load_client_secrets(&dir);
-        assert_eq!(missing, ClientSecrets { psk: None, hss_profile: None });
+        assert_eq!(missing, ClientSecrets::default());
         assert_eq!(pick(None, missing.psk.as_deref()).unwrap_or(""), "");
         assert!(hss::profile_from_name(pick(None, missing.hss_profile.as_deref()).unwrap_or("")).is_none());
 
@@ -1124,7 +1250,7 @@ mod tests {
         std::fs::write(dir.join("client.json"), b"{not json").unwrap();
         assert_eq!(
             load_client_secrets(&dir),
-            ClientSecrets { psk: None, hss_profile: None }
+            ClientSecrets::default()
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

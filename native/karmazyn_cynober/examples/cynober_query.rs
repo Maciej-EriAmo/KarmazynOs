@@ -55,6 +55,9 @@ fn main() {
         "hsl": i.hsl, "qkd_hybrid": i.qkd_hybrid, "epoch": i.epoch,
         "node_local": i.node_local, "node_remote": i.node_remote,
         "remote_version": i.remote_version, "kafs": c.kafs_enabled(),
+        "authenticated": i.server.is_some(),
+        "server_fingerprint": i.server.as_ref().map(|p| p.fingerprint.clone()),
+        "trust_source": i.server.as_ref().map(|p| p.source.clone()),
     });
     let mut answers = Vec::new();
     for q in &args[2..] {

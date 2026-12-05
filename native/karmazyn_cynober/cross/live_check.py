@@ -2,8 +2,10 @@
 
   python native/karmazyn_cynober/cross/live_check.py [ścieżka do DBase]
 
-Serwer i klient mają osobne katalogi danych (różne node_id, Φ², klucze) —
-jak dwie maszyny. Scenariusze: ECDH, HSS proto (macierz z PCG64 NumPy),
+Serwer i klient mają osobne katalogi danych (różne tożsamości Ed25519, Φ²,
+klucze) — jak dwie maszyny. Cynober-Secure-1.3: klient domyślnie przyjmuje
+nieznany serwer (CYNOBER_TOFU=accept w harnessie); osobne scenariusze
+sprawdzają odmowę TOFU, pin z profilu (zgodny i zły) i politykę klientów. Scenariusze: ECDH, HSS proto (macierz z PCG64 NumPy),
 HSS standard, HSS production, PSK (zgodny i zły), seed QKD, kilka zapytań na
 jednym tunelu, media przez ramki KAFS (put i get, także kilka ramek), serwer
 z CYNOBER_MIN_CRYPTO=hss bez profilu po stronie klienta (odmowa).
@@ -54,15 +56,32 @@ def build_client():
 
 CLEAR = ("KARM_HSS_PROFILE", "KARM_PSK", "KARM_QKD_SEED", "KARM_QKD_PATH", "KARM_QKD_PIPE",
          "CYNOBER_MIN_CRYPTO", "CYNOBER_FORCE_CRYPTO", "KARM_PHI2", "CYNOBER_SECURE_BOOT",
-         "CYNOBER_ALLOW_SIMPLE", "CYNOBER_ALLOW_LEGACY")
+         "CYNOBER_ALLOW_SIMPLE", "CYNOBER_ALLOW_LEGACY", "CYNOBER_TOFU", "CYNOBER_SERVER_PK",
+         "CYNOBER_REQUIRE_PIN", "CYNOBER_CLIENT_AUTH", "CYNOBER_ALLOW_UNAUTH",
+         "CYNOBER_MASTER_KEY", "KARMAZYN_MASTER_KEY")
 
 
-def run_case(exe, root, name, server_env, client_env, queries):
+def server_node_id(senv):
+    """Tworzy tożsamość serwera z góry (serwer ją potem wczyta) i zwraca node_id."""
+    r = subprocess.run([sys.executable, "-c",
+                        "from karmazyn_identity import load_or_create_identity as l;"
+                        "print(l().node_id)"],
+                       cwd=DBASE, env=senv, capture_output=True, text=True, check=True)
+    return r.stdout.strip().splitlines()[-1]
+
+
+def run_case(exe, root, name, server_env, client_env, queries, pin=None):
     port = free_port()
     base = {k: v for k, v in os.environ.items() if k not in CLEAR}
     senv = dict(base, CYNOBER_DATA_HOME=os.path.join(root, name, "server"),
                 PYTHONIOENCODING="utf-8", **server_env)
-    cenv = dict(base, CYNOBER_DATA_HOME=os.path.join(root, name, "client"), **client_env)
+    cenv = dict(base, CYNOBER_DATA_HOME=os.path.join(root, name, "client"),
+                CYNOBER_TOFU="accept")
+    cenv.update(client_env)
+    cenv = {k: v for k, v in cenv.items() if v is not None}
+    if pin:
+        nid = server_node_id(senv)
+        cenv["CYNOBER_SERVER_PK"] = nid if pin == "ok" else "00" * 16
     srv = subprocess.Popen([sys.executable, "cynober_server.py", "127.0.0.1", str(port)],
                            cwd=DBASE, env=senv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, encoding="utf-8", errors="replace")
@@ -124,7 +143,23 @@ def main():
     cases = [
         ("ecdh", {}, {}, ["ZDROWIE"],
          lambda o: o.get("session", {}).get("crypto_mode") == "ecdh"
-         and o["session"]["hsl"] and results_ok(o["answers"][0])),
+         and o["session"]["hsl"] and o["session"]["authenticated"]
+         and o["session"]["remote_version"] == "Cynober-Secure-1.3"
+         and o["session"]["trust_source"] == "tofu"
+         and results_ok(o["answers"][0])),
+        ("tozsamosc_wezla", {}, {}, ["TOŻSAMOŚĆ WĘZŁA"],
+         lambda o: o["answers"][0]["results"][0]["data"]["fingerprint"]
+         == o["session"]["server_fingerprint"]
+         and o["answers"][0]["results"][0]["data"]["node_id"] == o["session"]["node_remote"]),
+        ("tofu_odmowa", {}, {"CYNOBER_TOFU": None}, ["ZDROWIE"],
+         lambda o: "Nieznany serwer" in o.get("error", "")),
+        ("pin_ok", {}, {"CYNOBER_TOFU": None}, ["ZDROWIE"],
+         lambda o: o.get("session", {}).get("trust_source") == "profil"
+         and results_ok(o["answers"][0]), "ok"),
+        ("pin_zly", {}, {}, ["ZDROWIE"],
+         lambda o: "niezgodny" in o.get("error", ""), "zly"),
+        ("klient_nieznany", {"CYNOBER_CLIENT_AUTH": "known"}, {}, ["ZDROWIE"],
+         lambda o: "error" in o),
         ("hss_proto", {"KARM_HSS_PROFILE": "proto"}, {"KARM_HSS_PROFILE": "proto"},
          ["ZDROWIE", "LISTA ŚWIATÓW", "ZDROWIE"],
          lambda o: o.get("session", {}).get("hss_profile") == "proto"
@@ -152,8 +187,8 @@ def main():
          lambda o: "error" in o),
     ]
     try:
-        for name, senv, cenv, queries, check in cases:
-            out, log = run_case(exe, root, name, senv, cenv, queries)
+        for name, senv, cenv, queries, check, *pin in cases:
+            out, log = run_case(exe, root, name, senv, cenv, queries, *pin)
             ok = bool(check(out))
             s = out.get("session", {})
             short = (f"{s.get('crypto_mode')}"
