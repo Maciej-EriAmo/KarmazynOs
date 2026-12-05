@@ -21,7 +21,7 @@
 | KAFD natywnie | `native/karmazyn_kafd`: v2.0/v2.1/KTIX/v1-odczyt, KAFS, dziennik, compact, KAFX/KX1, świat DBase (`world`, cecha `substrate`), `WorldLog` — bajt w bajt z Pythonem |
 | Sieć | `KARMAZYN_IP` / `KARMAZYN_GW` (grub.cfg: QEMU, host = 10.0.2.2), virtio_net; `KARM_PSK`, `KARM_HSS_PROFILE` i `server_pk` z aktywnego profilu w `/data/cynober/client.json` (obok `master.key`); brak pliku = ECDH, `proto` = HSS proto |
 | Karmin_DB | `native/karmazyn_cynober`: **Cynober-Secure-1.3** — serwer podpisuje transkrypt kluczem Ed25519 węzła, klient go przypina (`/data/cynober/znane_wezly.json`); klucz węzła `/data/cynober/node_key.kafx` (bez dysku: do końca sesji). ECDH, HSS `proto`/`standard`/`production`, HSL-1.1, PSK, QKD, media przez ramki KAFS (`put_media`/`get_media` w bibliotece). Shell: `db connect` (nieznany serwer: pytanie o odcisk na terminalu, bez terminala odmowa) / `db <KarminQL>` / `db info` (kafs=, odcisk, źródło zaufania) / `db kim` / `db znane` / `db zapomnij` / `db close` — poleceń mediów w shellu jeszcze nie ma. Spec: `DBase/docs/CYNOBER_IDENTITY.md` |
-| Agent | `agent pytaj / czytaj / status / czyść` (`agent.rs`): bąbel `km_<id>` w Karmin_DB przez otwarty `db`; stan lokalny w bąblu `agent` Store. Listener na hoście: `C:\Users\drwis\Karmin_Ae\karmazyn_listener.py` (poza repo). Bez testu end to end |
+| Agent | `agent pytaj / czytaj / status / czyść` (`agent.rs`): bąbel `km_<id>` w Karmin_DB przez otwarty `db`; stan lokalny w bąblu `agent` Store. Szyna we wspólnym świecie `karmin_ae` (`KARMAZYN_AGENT_WORLD` / `KM_WORLD`; bez świata każde połączenie ma własny magazyn). Listener na hoście: `C:\Users\drwis\Karmin_Ae\karmazyn_listener.py` (poza repo). Bramka `qemu_agent.ps1` (mock LLM) |
 | Narzędzia | bąbel kodu: etykieta = nazwa, źródło w atomie `src` (E=`lua`), bąbel jest korzeniem. `tool <etykieta>`, `require` po `code.link` albo w górę rodziców, `nano`/`edit` na źródle. `lua_bin/` jest ziarnem wchłanianym przez PID 1 |
 | Program na fs | `edit <katalog>/<plik>` zapisuje plik w bąblu `fs` (katalog = bąbel, plik = atom). `run <katalog>/<plik>` uruchamia rodzaj `lua` w tym samym Store. Z `/dev/vda` kopia jest w `/data/fs` i wraca ze światem. Bez dysku (`qemu_serial`) plik żyje do wyłączenia |
 | Epoki | PID 1 ma zegar epok: `KARMAZYN_TICK_MS=2000` w `grub.cfg` (0 = tylko `tick`/`settle`; na hoście domyślnie wyłączony). Epoka = tick Store + epoka sesji Lua + krok servitorów. Wejście czyta wątek, jedna linia na żądanie (`edit`, `nano` mają klawiaturę dla siebie). Linia startowa `epoki — co 2000 ms` |
@@ -38,6 +38,7 @@ cd C:\Users\drwis\KarmazynOs
 .\boot\linux\qemu_disk.ps1               # dysk z dziennikiem, świat przez restart, dziennik zmian KAFS, servitor, stempel, zegar epok
 .\boot\linux\qemu_vga.ps1                # ekran + serial, font Lat2, pangram; zrzut out\karmazyn-vga.png (obejrzeć)
 .\boot\linux\qemu_net.ps1                # sieć + db do żywego cynober_server.py (kafs=true)
+.\boot\linux\qemu_agent.ps1              # agent pytaj/czytaj ↔ Karmin_DB ↔ listener Karmin_Ae (mock LLM)
 .\native\stage2_verify.ps1               # bramka shella (bąble po @etykiecie)
 python native\karmazyn_kafd\cross\cross_check.py      # KAFD/KAFX/świat/WorldLog vs DBase
 python native\karmazyn_cynober\cross\live_check.py    # klient vs żywy serwer DBase (w tym proto i media)
@@ -58,7 +59,11 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
    - Os PR #111 (`da59622`): `karmazyn_cynober/src/identity.rs` (KAFX i rejestr bajt w bajt z DBase), `Client::connect_with(&Trust)`, shell `db kim/znane/zapomnij`, bramka `qemu_net.ps1`.
    - Klient 1.2 nie połączy się z serwerem 1.3 (serwer mówi pierwszy) — stare obrazy płyty trzeba przebudować.
 2. **Raport bezpieczeństwa crimson (`extras/`)** — issue #113 (zamknięte). Punkty 3–4 (ECDH) naprawione wcześniej w `913ee11`; punkty 1–2 w PR #112 (`6f3ff65`): crimson-1.4, tag HMAC kluczem z `_p2s` nad transkryptem zamiast commitmentu z jawnych pól, test `testy/test_crimson_auth.py`. Raport poza repo: `C:\Users\drwis\security-reports\`.
-3. **Agent Karmin_Ae** zacommitowany — PR #114 (`d9472d9`), bez zmian w kodzie.
+3. **Agent Karmin_Ae** zacommitowany — PR #114 (`d9472d9`). Test end to end na płycie znalazł trzy błędy szyny, naprawione razem z bramką `qemu_agent.ps1`:
+   - płyta i listener się nie widziały: bez `WYBIERZ ŚWIAT` każde połączenie ma efemeryczny magazyn; teraz wspólny świat `karmin_ae`, wybierany osobnym zapytaniem (serwer nie przyjmuje go jako linii skryptu);
+   - `agent czytaj` czytał stan zapytania zamiast pola bąbla z `data`;
+   - listener szukał wierszy w `results`, a są w `results[].rows`.
+   Obie strony zdejmują escapowanie cudzysłowów, które KarminQL zapisuje dosłownie. Poprawki listenera są w `C:\Users\drwis\Karmin_Ae` (plik nieśledzony).
 4. **Plan stosu sieciowego** `Documents/net_stack_plan.md` zacommitowany z tym plikiem.
 
 ## Domknięte w sesji 2026-11-20
@@ -89,13 +94,11 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
 
 ## Do zrobienia w następnej sesji
 
-0. **Interfejs agenta — test end to end** (kod w `main` od PR #114; listener poza repo, `C:\Users\drwis\Karmin_Ae\karmazyn_listener.py`):
-   - Zbudować płytę: `.\scripts\build_linux_shell.ps1`
-   - Start: `.\boot\linux\qemu_net.ps1` (KarmazynOs) + `python karmazyn_listener.py --host 127.0.0.1 --port <port>` (host)
-   - Cynober 1.3: listener łączy się przez `CynoberClient` bez pytania o odcisk — zadziała jako ten sam węzeł (ten sam `CYNOBER_DATA_HOME` co serwer) albo z `CYNOBER_SERVER_PK` / `server_pk` w profilu; inaczej odmowa „Nieznany serwer”
-   - Test: `agent pytaj co to jest substrat T×reach?` → `agent czytaj`
-   - Sprawdzić: czy `WYPISZ "BĄBEL", "tekst" GDZIE ...` zwraca poprawne wiersze (składnia cross-bubble może wymagać korekty po teście)
-   - Jeśli `ZAKTUALIZUJ ... W "bąbel"` nie działa przez Cynober TCP (tylko in-process), alternatywa: osobne wywołania przez `WSTRZYKNIJ "status" = "gotowe" DO "bąbel"` (nadpisuje istniejące pole)
+0. **Agent z prawdziwym LLM** (end to end na mocku działa: `qemu_agent.ps1`):
+   - z prawdziwym backendem zmienia się tylko treść; sprawdzić długie odpowiedzi (limit `MAX_TEKST`, nowe linie zamieniane na spacje);
+   - auth na serwerze: świat `karmin_ae` wymaga roli admin do utworzenia i writer do zapisu;
+   - Cynober 1.3: listener łączy się przez `CynoberClient` bez pytania o odcisk — działa jako ten sam węzeł (ten sam `CYNOBER_DATA_HOME` co serwer) albo z `CYNOBER_SERVER_PK` / `server_pk` w profilu;
+   - zacommitować listener w repo Karmin_Ae.
 
 1. **Stos sieciowy faza 1–2** (plan: `Documents/net_stack_plan.md`):
    - Faza 2 najpierw: polecenia `net status / net down` w Rust (`net_cmd` w main.rs)

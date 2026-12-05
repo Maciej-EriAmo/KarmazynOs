@@ -12,6 +12,12 @@
 //!   odpowiedź = <tekst odpowiedzi>  (pojawia się, gdy gotowe)
 //!   czas      = <unix timestamp>
 //!
+//! Bąbel leży we wspólnym świecie Karmin_DB (`KARMAZYN_AGENT_WORLD`, domyślnie
+//! `karmin_ae`; listener: `KM_WORLD`). Bez świata każde połączenie TCP ma własny,
+//! efemeryczny magazyn i listener nie widzi pytań płyty. Przed każdą kwerendą
+//! agent wysyła osobne `WYBIERZ ŚWIAT` (serwer nie przyjmuje go jako linii
+//! skryptu), więc sesja `db` płyty zostaje potem w tym świecie.
+//!
 //! Lokalny Store: bąbel `agent`, powiązania:
 //!   id        → ostatnie wysłane id (E=`agent_id`)
 //!   pytanie   → treść pytania (E=`agent_q`)
@@ -69,6 +75,36 @@ fn esc(s: &str) -> String {
         .replace(['\n', '\r'], " ")
 }
 
+/// Odwrotność `esc`: KarminQL zostawia `\"` i `\\` w zapisanej wartości dosłownie.
+fn unesc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next() {
+                Some(n @ ('"' | '\\')) => out.push(n),
+                Some(n) => {
+                    out.push('\\');
+                    out.push(n);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Pole bąbla z wyniku `WYPISZ "…" Z "bąbel"` (akcja PROJECT: pola są w `data`;
+/// `status` na poziomie wyniku to stan zapytania, nie pole bąbla).
+fn project_field(rows: &[serde_json::Value], name: &str) -> Option<String> {
+    rows.iter()
+        .filter_map(|r| r.get("data"))
+        .find_map(|d| d.get(name).and_then(|v| v.as_str()))
+        .map(unesc)
+}
+
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -87,7 +123,26 @@ fn new_msg_id() -> String {
     format!("{ns:016x}{:04x}", u16::from_ne_bytes(r))
 }
 
+/// Wspólny świat szyny (płyta i listener muszą go wybrać oba).
+fn agent_world() -> String {
+    std::env::var("KARMAZYN_AGENT_WORLD")
+        .ok()
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| "karmin_ae".into())
+}
+
 fn db_query(
+    db: &RefCell<Option<karmazyn_cynober::Client>>,
+    kql: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    // Serwer rozpoznaje WYBIERZ ŚWIAT tylko jako osobne zapytanie, nie linię skryptu.
+    let attach = format!("WYBIERZ ŚWIAT \"{}\"", esc(&agent_world()));
+    run_query(db, &attach)?;
+    run_query(db, kql)
+}
+
+fn run_query(
     db: &RefCell<Option<karmazyn_cynober::Client>>,
     kql: &str,
 ) -> Result<Vec<serde_json::Value>, String> {
@@ -100,11 +155,20 @@ fn db_query(
     if let Some(err) = res.get("error") {
         return Err(format!("agent: KQL error: {err}"));
     }
-    Ok(res
+    let results: Vec<serde_json::Value> = res
         .get("results")
         .and_then(|r| r.as_array())
         .cloned()
-        .unwrap_or_default())
+        .unwrap_or_default();
+    // np. brak uprawnień do świata albo zła składnia — nie udawaj sukcesu
+    if let Some(e) = results
+        .iter()
+        .find(|r| r.get("status").and_then(|s| s.as_str()) == Some("error"))
+    {
+        let msg = e.get("message").and_then(|m| m.as_str()).unwrap_or("błąd");
+        return Err(format!("agent: Karmin_DB: {msg}"));
+    }
+    Ok(results)
 }
 
 fn db_exec(db: &RefCell<Option<karmazyn_cynober::Client>>, kql: &str) -> Result<(), String> {
@@ -206,12 +270,8 @@ fn cmd_czytaj(
             return Outcome::Err;
         }
     };
-    let status = rows
-        .iter()
-        .find_map(|r| r.get("status").and_then(|v| v.as_str()).map(str::to_owned));
-    let odpowiedź = rows
-        .iter()
-        .find_map(|r| r.get("odpowiedź").and_then(|v| v.as_str()).map(str::to_owned));
+    let status = project_field(&rows, "status");
+    let odpowiedź = project_field(&rows, "odpowiedź");
 
     match status.as_deref() {
         Some("gotowe") => {
@@ -278,4 +338,32 @@ fn cmd_czysć(
     store.unbind(bid, "stan");
     println!("agent: usunięto [{msg_id}]");
     Outcome::Ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn esc_unesc_roundtrip() {
+        for s in ["zwykły", r#"z "cytatem""#, r"back\slash", r#"\" oba \\"#] {
+            assert_eq!(unesc(&esc(s)), s);
+        }
+        // nieznana sekwencja zostaje dosłownie
+        assert_eq!(unesc(r"a\nb"), r"a\nb");
+    }
+
+    /// Kształt odpowiedzi `WYPISZ "status", "odpowiedź" Z "km_…"` z serwera DBase.
+    #[test]
+    fn project_reads_bubble_fields_not_query_status() {
+        let rows = vec![json!({
+            "status": "ok", "action": "PROJECT", "target": "km_1",
+            "data": {"status": "gotowe", "odpowiedź": "zażółć \\\"cytat\\\" gęślą"}
+        })];
+        assert_eq!(project_field(&rows, "status").as_deref(), Some("gotowe"));
+        assert_eq!(project_field(&rows, "odpowiedź").as_deref(), Some(r#"zażółć "cytat" gęślą"#));
+        let deleted = vec![json!({"status": "ok", "action": "PROJECT", "data": {"status": null}})];
+        assert_eq!(project_field(&deleted, "status"), None);
+    }
 }
