@@ -1,9 +1,9 @@
 # SESSION_CONTINUE — KarmazynOs (kontynuacja)
 
-**Data:** 2026-11-02 (koniec sesji)  
-**Repo Os:** `main` @ **`f0a5281`** (+ commit z tym plikiem), wypchnięte na origin  
-**DBase:** `master` @ **`39f696e`**, zsynchronizowany z originem  
-**Kanon:** [`KANON.md`](KANON.md) — jądro Linuksa jest nośnikiem (proces, sterowniki). System plików to bąble i atomy w KAFD. Sieć to Cynober-Secure/HSL do Karmin_DB.
+**Data:** 2026-12-05 (koniec sesji)  
+**Repo Os:** `main` @ **`d9472d9`** (+ commit z tym plikiem i planem sieci)  
+**DBase:** `master` @ **`5074d7b`**, zsynchronizowany z originem  
+**Kanon:** [`KANON.md`](KANON.md) — jądro Linuksa jest nośnikiem (proces, sterowniki). System plików to bąble i atomy w KAFD. Sieć to Cynober-Secure-1.3/HSL do Karmin_DB.
 
 **Zasada konstrukcji (2026-11-02):** tylko jądro jest z Linuksa. Element systemu jest bąblem i atomami w Store, a jego życiem rządzi T×reach. Plik, katalog, proces potomny, sygnał, kod wyjścia, ścieżka XDG to szczegóły nośnika — nie model i nie to, co widać w UI. Budowa zgodna z Linuksem jest błędem konstrukcyjnym. Przemianowanie nie jest naprawą.
 
@@ -19,8 +19,9 @@
 | Dysk | pusty dysk dostaje sam ext3 z dziennikiem JBD2 (`ext2.rs`, rozmiar jak `mke2fs`; po twardym wyłączeniu `recovery complete`, bez `mounting unchecked fs`), inny tylko `disk format`; po zapisie świata `syncfs` (chroni też dyski ext2 sprzed dziennika) |
 | Trwałość | Store = świat DBase `karmazyn_store_v1.4_kafx` w `/data/cynober/worlds/`: migawka `karmazyn.kafd` (KAFD w KAFX) + dziennik zmian `karmazyn.kafs` (ramki KAFS w KX1, `WorldLog` w `karmazyn_kafd`). Autosync dopisuje tylko zmienione dokumenty (bez T); `sync` i próg (dziennik > migawka, min. 256 KiB) = pełna migawka i pusty dziennik. Świat nieczytelny = zapis wstrzymany. `disk` pokazuje `dziennik=` |
 | KAFD natywnie | `native/karmazyn_kafd`: v2.0/v2.1/KTIX/v1-odczyt, KAFS, dziennik, compact, KAFX/KX1, świat DBase (`world`, cecha `substrate`), `WorldLog` — bajt w bajt z Pythonem |
-| Sieć | `KARMAZYN_IP` / `KARMAZYN_GW` (grub.cfg: QEMU, host = 10.0.2.2), virtio_net; `KARM_PSK` i `KARM_HSS_PROFILE` z aktywnego profilu w `/data/cynober/client.json` (obok `master.key`); brak pliku = ECDH, `proto` = HSS proto |
-| Karmin_DB | `native/karmazyn_cynober`: ECDH, HSS `proto`/`standard`/`production`, HSL-1.1, PSK, QKD, media przez ramki KAFS (`put_media`/`get_media` w bibliotece); w shellu `db connect / db <KarminQL> / db info (kafs=) / db close` — poleceń mediów w shellu jeszcze nie ma |
+| Sieć | `KARMAZYN_IP` / `KARMAZYN_GW` (grub.cfg: QEMU, host = 10.0.2.2), virtio_net; `KARM_PSK`, `KARM_HSS_PROFILE` i `server_pk` z aktywnego profilu w `/data/cynober/client.json` (obok `master.key`); brak pliku = ECDH, `proto` = HSS proto |
+| Karmin_DB | `native/karmazyn_cynober`: **Cynober-Secure-1.3** — serwer podpisuje transkrypt kluczem Ed25519 węzła, klient go przypina (`/data/cynober/znane_wezly.json`); klucz węzła `/data/cynober/node_key.kafx` (bez dysku: do końca sesji). ECDH, HSS `proto`/`standard`/`production`, HSL-1.1, PSK, QKD, media przez ramki KAFS (`put_media`/`get_media` w bibliotece). Shell: `db connect` (nieznany serwer: pytanie o odcisk na terminalu, bez terminala odmowa) / `db <KarminQL>` / `db info` (kafs=, odcisk, źródło zaufania) / `db kim` / `db znane` / `db zapomnij` / `db close` — poleceń mediów w shellu jeszcze nie ma. Spec: `DBase/docs/CYNOBER_IDENTITY.md` |
+| Agent | `agent pytaj / czytaj / status / czyść` (`agent.rs`): bąbel `km_<id>` w Karmin_DB przez otwarty `db`; stan lokalny w bąblu `agent` Store. Listener na hoście: `C:\Users\drwis\Karmin_Ae\karmazyn_listener.py` (poza repo). Bez testu end to end |
 | Narzędzia | bąbel kodu: etykieta = nazwa, źródło w atomie `src` (E=`lua`), bąbel jest korzeniem. `tool <etykieta>`, `require` po `code.link` albo w górę rodziców, `nano`/`edit` na źródle. `lua_bin/` jest ziarnem wchłanianym przez PID 1 |
 | Program na fs | `edit <katalog>/<plik>` zapisuje plik w bąblu `fs` (katalog = bąbel, plik = atom). `run <katalog>/<plik>` uruchamia rodzaj `lua` w tym samym Store. Z `/dev/vda` kopia jest w `/data/fs` i wraca ze światem. Bez dysku (`qemu_serial`) plik żyje do wyłączenia |
 | Epoki | PID 1 ma zegar epok: `KARMAZYN_TICK_MS=2000` w `grub.cfg` (0 = tylko `tick`/`settle`; na hoście domyślnie wyłączony). Epoka = tick Store + epoka sesji Lua + krok servitorów. Wejście czyta wątek, jedna linia na żądanie (`edit`, `nano` mają klawiaturę dla siebie). Linia startowa `epoki — co 2000 ms` |
@@ -42,11 +43,33 @@ python native\karmazyn_kafd\cross\cross_check.py      # KAFD/KAFX/świat/WorldLo
 python native\karmazyn_cynober\cross\live_check.py    # klient vs żywy serwer DBase (w tym proto i media)
 ```
 
-Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `link` z coreutils psuje wybór toolchainu). Ostatni pełny przebieg 2026-11-02 był zielony. Po `run` przebudowano `out/KarmazynOS.iso` i powtórzono tylko `qemu_serial` (PASS). `qemu_disk`, `qemu_vga` i `qemu_net` nie były powtarzane.
+Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `link` z coreutils psuje wybór toolchainu). Ostatni pełny przebieg 2026-11-02 był zielony. 2026-12-05 (Cynober 1.3) przebudowano `out/KarmazynOS.iso` i powtórzono `qemu_net` (TOFU → przypięty → zapomnij, PASS) i `qemu_serial` (PASS) oraz `live_check.py` (15/15). `qemu_disk` i `qemu_vga` nie były powtarzane; płyta z agentem (`d9472d9`) nie była budowana.
+
+**Testy Pythona:** `python -m unittest discover -s testy` — 98/100; 2 błędy w `test_phi_composition` (`prawo jest w native/karmazyn_substrate`) są starsze niż ta sesja. DBase: `python -m pytest tests` — 551 przechodzi, czerwony tylko `test_nested_tick_is_noop` (stary); `tests/__init__.py` daje świeży `CYNOBER_DATA_HOME` (suite nie pisze już do `%LOCALAPPDATA%\Cynober`).
 
 **CI (`.github/workflows/gate.yml`):** `cargo test` dla slab, substrate, lisp, kafd (`--features substrate`), cynober, shell, kcc + build kentry (z katalogu `boot/kentry`). Bez QEMU, bez `cross_check.py` i `live_check.py` (potrzebują DBase).
 
 ---
+
+## Domknięte w tej sesji (2026-12-05)
+
+1. **Cynober-Secure-1.3 — tożsamość węzła i podpisany handshake.** W 1.2 bez `KARM_PSK` nikt nie był uwierzytelniony (anonimowy ECDH/HSS = MITM; commit Φ² w HSL nieweryfikowany; caps jawne → wycięcie `hss`). Teraz klucz Ed25519 węzła, podpisy nad transkryptem fazy 0–1, klucz sesji z HKDF(PSK, KEM, transkrypt), pinning serwera. Spec `DBase/docs/CYNOBER_IDENTITY.md`.
+   - DBase PR #1 (`5074d7b`): `karmazyn_identity.py`, `cynober_rpc`, klienci Python, `peers.json` z `KLUCZ`, `TOŻSAMOŚĆ WĘZŁA`, `CYNOBER_CLIENT_AUTH`, testy `test_identity_13.py`.
+   - Os PR #111 (`da59622`): `karmazyn_cynober/src/identity.rs` (KAFX i rejestr bajt w bajt z DBase), `Client::connect_with(&Trust)`, shell `db kim/znane/zapomnij`, bramka `qemu_net.ps1`.
+   - Klient 1.2 nie połączy się z serwerem 1.3 (serwer mówi pierwszy) — stare obrazy płyty trzeba przebudować.
+2. **Raport bezpieczeństwa crimson (`extras/`)** — issue #113 (zamknięte). Punkty 3–4 (ECDH) naprawione wcześniej w `913ee11`; punkty 1–2 w PR #112 (`6f3ff65`): crimson-1.4, tag HMAC kluczem z `_p2s` nad transkryptem zamiast commitmentu z jawnych pól, test `testy/test_crimson_auth.py`. Raport poza repo: `C:\Users\drwis\security-reports\`.
+3. **Agent Karmin_Ae** zacommitowany — PR #114 (`d9472d9`), bez zmian w kodzie.
+4. **Plan stosu sieciowego** `Documents/net_stack_plan.md` zacommitowany z tym plikiem.
+
+## Domknięte w sesji 2026-11-20
+
+1. **Plan stosu sieciowego** `Documents/net_stack_plan.md` — DHCP, WiFi (`mac80211_hwsim`), Bluetooth PAN; kolejność sesji, decyzje.
+2. **Interfejs agenta Karmin_Ae (implementacja bazowa):**
+   - `native/karmazyn_shell/src/agent.rs` — polecenia `agent pytaj / czytaj / status / czyść`; szyna wiadomości = bąbel `km_<id>` w Karmin_DB przez Cynober
+   - `native/karmazyn_shell/Cargo.toml` — dodano `serde_json = "1"`
+   - `native/karmazyn_shell/src/main.rs` — `mod agent` + dispatch `agent ...`
+   - `Karmin_Ae/karmazyn_listener.py` — listener Python: łączy przez `CynoberClient`, co 3 s poll, przetwarza przez Holon LLM, zapisuje odpowiedź
+   - Build czysty (GNU toolchain), testy QEMU jeszcze nie przeprowadzone
 
 ## Domknięte w tej sesji (2026-11-02)
 
@@ -66,7 +89,19 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
 
 ## Do zrobienia w następnej sesji
 
-1. **Kompilacja Rusta z płyty, zgodnie z kontraktem substratu.** Program Lua już się zapisuje i wstaje. Do Rusta trzeba uzupełnić:
+0. **Interfejs agenta — test end to end** (kod w `main` od PR #114; listener poza repo, `C:\Users\drwis\Karmin_Ae\karmazyn_listener.py`):
+   - Zbudować płytę: `.\scripts\build_linux_shell.ps1`
+   - Start: `.\boot\linux\qemu_net.ps1` (KarmazynOs) + `python karmazyn_listener.py --host 127.0.0.1 --port <port>` (host)
+   - Cynober 1.3: listener łączy się przez `CynoberClient` bez pytania o odcisk — zadziała jako ten sam węzeł (ten sam `CYNOBER_DATA_HOME` co serwer) albo z `CYNOBER_SERVER_PK` / `server_pk` w profilu; inaczej odmowa „Nieznany serwer”
+   - Test: `agent pytaj co to jest substrat T×reach?` → `agent czytaj`
+   - Sprawdzić: czy `WYPISZ "BĄBEL", "tekst" GDZIE ...` zwraca poprawne wiersze (składnia cross-bubble może wymagać korekty po teście)
+   - Jeśli `ZAKTUALIZUJ ... W "bąbel"` nie działa przez Cynober TCP (tylko in-process), alternatywa: osobne wywołania przez `WSTRZYKNIJ "status" = "gotowe" DO "bąbel"` (nadpisuje istniejące pole)
+
+1. **Stos sieciowy faza 1–2** (plan: `Documents/net_stack_plan.md`):
+   - Faza 2 najpierw: polecenia `net status / net down` w Rust (`net_cmd` w main.rs)
+   - Faza 1: DHCP client w Rust (`dhcp.rs`), `net dhcp [iface]`
+
+2. **Kompilacja Rusta z płyty, zgodnie z kontraktem substratu.** Program Lua już się zapisuje i wstaje. Do Rusta trzeba uzupełnić:
    - łańcuch na płycie: `rustc`, sysroot, linker i cel, którego jedynym trwałym API jest substrat (hostowy `rustc` składa shell przed budową płyty);
    - bibliotekę prawa poza statycznym `/init` — budowa musl odrzuca `cdylib`, więc nie ma `libkarmazyn_substrate` do linkowania;
    - wejście wyniku w ten sam Store: `run` wykonuje tylko plik rodzaju `lua`, tekst C99 z `kcc` zostaje w atomie `c`, a osobny ELF nie rejestruje `env_of` ani `extra_reach`;
@@ -96,6 +131,9 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
 - `generate_from_idea` zostaje `nil`. `ThermalSurface.write(..., visible=True)` nie grzeje macierzy.
 - `Documents/grub_loader_plan.md` ma domyślne `tick_ms=2000` — zgodne z płytą; przy zmianie długości epoki poprawić oba miejsca.
 - `PROTO_A` w `karmazyn_cynober/src/hss.rs` to stała z NumPy 2.5: gdy NumPy zmieni strumień `default_rng`, `live_check.py` (`hss_proto`) to pokaże.
+- Cynober 1.3.x: hybryda podpisów `ed25519+mldsa65` (pole `alg` i lista `auth` w caps są gotowe; punkt „Dilithium” z `POSTQUANTUM.pl.md`).
+- `archiwum/karmazyn.py`: martwe `get_p2s_commitment` / `verify_peer_commitment` (commitment z jawnych pól, nic ich nie woła) — usunąć albo zostawić jako archiwum.
+- KarmazynOs testy: 2 błędy w `testy/test_phi_composition.py` (`TestSubstrateExtract` woła Pythonowy Store, który odmawia od `f0a5281`).
 
 ---
 
