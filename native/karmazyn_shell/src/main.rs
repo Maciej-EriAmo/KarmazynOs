@@ -613,12 +613,15 @@ fn open_net() -> Option<Result<String, String>> {
     Some(net::bring_up(&cfg))
 }
 
-/// `db connect [host[:port]] [port]` · `db info` · `db close` · `db <zapytanie>`.
-/// Zapytanie idzie tunelem Cynober-Secure-1.2 (HSS/ECDH + HSL) do Karmin_DB.
-/// PSK i profil HSS bierze klient z aktywnego profilu w `client.json`
-/// (`/data/cynober`, obok `master.key`), gdy środowisko ich nie podało.
-/// Brak pliku zostawia ECDH. Bez `db connect` pierwsze zapytanie łączy
-/// z `KARMAZYN_DB=host:port`.
+/// `db connect [host[:port]] [port]` · `db info` · `db close` · `db <zapytanie>`
+/// · `db kim` · `db znane` · `db zapomnij <host:port|node_id>`.
+/// Zapytanie idzie tunelem Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
+/// do Karmin_DB. Serwer podpisuje się kluczem węzła; jego klucz przypina bąbel
+/// `znane_węzły` (`/data/cynober/znane_wezly.json`). Nieznany serwer: pytanie
+/// na terminalu, bez terminala odmowa. PSK, profil HSS i `server_pk` bierze
+/// klient z aktywnego profilu w `client.json` (obok `master.key`), gdy
+/// środowisko ich nie podało. Bez `db connect` pierwsze zapytanie łączy z
+/// `KARMAZYN_DB=host:port`.
 fn db_cmd(app: &App, rest: &str) -> Outcome {
     let rest = rest.trim();
     let (head, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
@@ -628,7 +631,7 @@ fn db_cmd(app: &App, rest: &str) -> Outcome {
                 Some(c) => {
                     let i = &c.info;
                     println!(
-                        "db {} {}{} hsl={} psk={} qkd={} epoch={} {} → {} kafs={}",
+                        "db {} {}{} hsl={} psk={} qkd={} epoch={} {} → {} kafs={} {}",
                         i.remote_version,
                         i.crypto_mode,
                         i.hss_profile.as_deref().map(|p| format!("/{p}")).unwrap_or_default(),
@@ -638,7 +641,8 @@ fn db_cmd(app: &App, rest: &str) -> Outcome {
                         i.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into()),
                         i.node_local,
                         i.node_remote,
-                        c.kafs_enabled()
+                        c.kafs_enabled(),
+                        server_note(i)
                     );
                 }
                 None => println!("db: brak połączenia (`db connect <host> [port]` albo KARMAZYN_DB)"),
@@ -650,6 +654,9 @@ fn db_cmd(app: &App, rest: &str) -> Outcome {
             println!("db: zamknięto");
             Outcome::Ok
         }
+        "kim" => db_kim(app),
+        "znane" => db_znane(),
+        "zapomnij" => db_zapomnij(tail.trim()),
         "connect" => {
             let mut it = tail.split_whitespace();
             let target = it.next().map(str::to_string).or_else(|| env::var("KARMAZYN_DB").ok());
@@ -706,22 +713,132 @@ fn db_connect(app: &App, target: &str, port: Option<&str>) -> Outcome {
         println!("db: zły port");
         return Outcome::Err;
     };
-    match karmazyn_cynober::Client::connect(&host, port, Duration::from_secs(30)) {
+    // Nieznany serwer: pytanie tylko na terminalu; bez niego (rura, skrypt) odmowa.
+    let ask = |address: &str, fp: &str, nid: &str| ask_trust(address, fp, nid);
+    let trust = karmazyn_cynober::identity::Trust {
+        expected: None,
+        prompt: console::is_terminal().then_some(&ask as &dyn Fn(&str, &str, &str) -> bool),
+    };
+    match karmazyn_cynober::Client::connect_with(&host, port, Duration::from_secs(30), &trust) {
         Ok(c) => {
             let i = &c.info;
             println!(
-                "db: {host}:{port} {}{}{} hsl={} {}",
+                "db: {host}:{port} {}{}{} hsl={} {} {}",
                 i.crypto_mode,
                 i.hss_profile.as_deref().map(|p| format!("/{p}")).unwrap_or_default(),
                 if i.psk { "+psk" } else { "" },
                 i.hsl,
-                i.node_remote
+                i.node_remote,
+                server_note(i)
             );
             *app.db.borrow_mut() = Some(c);
             Outcome::Ok
         }
         Err(e) => {
             println!("db: {host}:{port}: {e}");
+            Outcome::Err
+        }
+    }
+}
+
+/// Jak serwer jest uwierzytelniony: odcisk i źródło zaufania, albo ostrzeżenie.
+fn server_note(i: &karmazyn_cynober::SessionInfo) -> String {
+    match &i.server {
+        Some(p) => format!("{} ({})", p.fingerprint, p.source),
+        None => "BEZ TOŻSAMOŚCI (1.2, CYNOBER_ALLOW_UNAUTH)".into(),
+    }
+}
+
+/// Jedna linia z klawiatury. Wątek wejścia REPL czeka wtedy na `ask`.
+fn read_answer() -> String {
+    let mut a = String::new();
+    let _ = io::stdin().lock().read_line(&mut a);
+    a.trim().to_lowercase()
+}
+
+/// TOFU: pierwszy kontakt z serwerem.
+fn ask_trust(address: &str, fp: &str, nid: &str) -> bool {
+    println!("  [Φ-ID] Nieznany serwer {address}");
+    println!("  odcisk:  {fp}");
+    println!("  node_id: {nid}");
+    print!("  Zaufać i przypiąć? [t/N]: ");
+    let _ = io::stdout().flush();
+    matches!(read_answer().as_str(), "t" | "tak" | "y" | "yes")
+}
+
+/// `db kim` — tożsamość tego węzła i serwera bieżącej sesji.
+fn db_kim(app: &App) -> Outcome {
+    match karmazyn_cynober::identity::load_or_create_identity() {
+        Ok(me) => println!("db kim: ten węzeł {} node_id {}", me.fingerprint(), me.node_id()),
+        Err(e) => {
+            println!("db kim: {e}");
+            return Outcome::Err;
+        }
+    }
+    if let Some(c) = app.db.borrow().as_ref() {
+        println!("db kim: serwer   {} → {}", c.info.node_remote, server_note(&c.info));
+    }
+    Outcome::Ok
+}
+
+/// `db znane` — przypięte węzły (bąbel `znane_węzły`).
+fn db_znane() -> Outcome {
+    let known = match karmazyn_cynober::identity::KnownNodes::load() {
+        Ok(k) => k,
+        Err(e) => {
+            println!("db znane: {e}");
+            return Outcome::Err;
+        }
+    };
+    let all = known.all();
+    if all.is_empty() {
+        println!("db znane: brak przypiętych węzłów");
+    }
+    for n in all {
+        let fp = karmazyn_cynober::identity::fingerprint_hex(&n.pk).unwrap_or_else(|| "?".into());
+        println!(
+            "db znane: {fp} node_id {} {} od {} [{}]",
+            n.node_id,
+            n.source,
+            n.first_seen,
+            n.addresses.join(", ")
+        );
+    }
+    Outcome::Ok
+}
+
+/// `db zapomnij <host:port|node_id>` — usuwa pin; następne połączenie to znów TOFU.
+fn db_zapomnij(target: &str) -> Outcome {
+    if target.is_empty() {
+        println!("usage: db zapomnij <host:port|node_id>");
+        return Outcome::Err;
+    }
+    let mut known = match karmazyn_cynober::identity::KnownNodes::load() {
+        Ok(k) => k,
+        Err(e) => {
+            println!("db zapomnij: {e}");
+            return Outcome::Err;
+        }
+    };
+    let Some(n) = known.by_node_id(target).or_else(|| known.by_address(target)) else {
+        println!("db zapomnij: {target}: nie ma takiego węzła");
+        return Outcome::Err;
+    };
+    if console::is_terminal() {
+        print!("  Zapomnieć {} ({})? [t/N]: ", n.node_id, n.addresses.join(", "));
+        let _ = io::stdout().flush();
+        if !matches!(read_answer().as_str(), "t" | "tak" | "y" | "yes") {
+            println!("db zapomnij: bez zmian");
+            return Outcome::Ok;
+        }
+    }
+    match known.forget(&n.node_id) {
+        Ok(_) => {
+            println!("db zapomnij: {} zapomniany", n.node_id);
+            Outcome::Ok
+        }
+        Err(e) => {
+            println!("db zapomnij: {e}");
             Outcome::Err
         }
     }
@@ -1746,9 +1863,12 @@ fn print_help() {
                                 Z dyskiem kopia ląduje w /data/fs i wraca ze światem
   run <katalog>/<plik> [arg...] uruchamia program lua z tego pliku w tym samym Store
   disk / disk format            stan świata / ext3 z dziennikiem na dysku z nieznanymi danymi
-  db connect <host> [port]      tunel Cynober-Secure-1.2 (HSS/ECDH + HSL) do Karmin_DB
-                                PSK i profil HSS: /data/cynober/client.json; brak pliku = ECDH
+  db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
+                                PSK, profil HSS, server_pk: /data/cynober/client.json
+                                nieznany serwer: pytanie o odcisk (bez terminala odmowa)
   db <zapytanie>                KarminQL przez tunel (np. db ZDROWIE); db info / db close
+  db kim / db znane             odcisk tego węzła i serwera / przypięte węzły
+  db zapomnij <host:port|id>    usuwa pin (np. po reinstalacji serwera)
   (define x 10) / lisp <expr>   mini-Lisp guest (atoms = vars)
   lua <chunk>                   Lua guest (mlua). return karmazyn._VERSION
                                 limit instrukcji na chunk: KARMAZYN_LUA_BUDGET (0 = brak)

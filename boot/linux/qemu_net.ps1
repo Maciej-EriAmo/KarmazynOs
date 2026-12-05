@@ -1,7 +1,10 @@
 # Sieć + Cynober: płyta łączy się z Karmin_DB (DBase cynober_server.py na hoście).
 # QEMU: sieć użytkownika z virtio-net; host widziany z płyty jako 10.0.2.2.
 # Shell podnosi eth0 z KARMAZYN_IP/KARMAZYN_GW (grub.cfg), potem przez serial:
-#   db connect 10.0.2.2 <port> · db ZDROWIE · db info · db LISTA ŚWIATÓW
+#   db connect 10.0.2.2 <port> (TOFU: odpowiedź „t”) · db ZDROWIE · db info · db kim
+#   · db znane · db close · db connect (już przypięty) · db LISTA ŚWIATÓW
+#   · db zapomnij 10.0.2.2:<port> (potwierdzenie „t”) · db znane
+# Cynober-Secure-1.3: serwer podpisuje się kluczem węzła, płyta go przypina.
 # PSK i profil HSS nie są na linii jądra (plik: /data/cynober/client.json).
 # Ta bramka nie podkłada dysku, więc tunel zostaje ECDH.
 # Exit 0 = pass, 1 = fail, 2 = brak qemu, ISO, Pythona albo DBase.
@@ -47,7 +50,9 @@ $args = @(
     "-serial", "chardev:ser"
 )
 $proc = Start-Process -FilePath $qemu -ArgumentList $args -PassThru -NoNewWindow
-$cmds = @("db connect 10.0.2.2 $dbPort", "db ZDROWIE", "db info", "db LISTA ŚWIATÓW")
+$cmds = @("db connect 10.0.2.2 $dbPort", "db ZDROWIE", "db info", "db kim", "db znane",
+    "db close", "db connect 10.0.2.2 $dbPort", "db LISTA ŚWIATÓW",
+    "db zapomnij 10.0.2.2:$dbPort", "db znane")
 $text = ""
 $client = $null
 try {
@@ -60,13 +65,20 @@ try {
     $chars = New-Object char[] 8192
     $dec = [Text.Encoding]::UTF8.GetDecoder()
     $end = (Get-Date).AddSeconds(120)
-    $i = 0; $seen = 0; $done = $null
+    $i = 0; $seen = 0; $done = $null; $answered = 0
     while ((Get-Date) -lt $end) {
         if ($stream.DataAvailable) {
             $n = $stream.Read($buf, 0, $buf.Length)
             $c = $dec.GetChars($buf, 0, $n, $chars, 0)
             $text += [string]::new($chars, 0, $c)
         } else { Start-Sleep -Milliseconds 100 }
+        # pytania TOFU / zapomnij — odpowiedź „t”
+        $questions = ([regex]::Matches($text, '\[t/N\]: ')).Count
+        if ($questions -gt $answered) {
+            $answered = $questions
+            $p = [Text.Encoding]::UTF8.GetBytes("t`n")
+            $stream.Write($p, 0, $p.Length)
+        }
         $prompts = ([regex]::Matches($text, 'k\$ ')).Count
         if ($prompts -gt $seen) {
             $seen = $prompts
@@ -88,10 +100,15 @@ Write-Host $(if ($k -ge 0) { $text.Substring($k) } else { $text })
 $kcmd = [regex]::Match($text, 'Kernel command line: ([^\r\n]+)').Groups[1].Value
 $checks = [ordered]@{
     'net eth0'          = $text -match 'net — eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2'
-    'tunel'             = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true node_"
-    'ZDROWIE'           = $text -match '"action":"HEALTH"' -and $text -match '"protocol":"Cynober-Secure-1\.2"'
-    'db info'           = $text -match 'db Cynober-Secure-1\.2 ecdh hsl=true'
+    'pytanie TOFU'      = $text -match '\[Φ-ID\] Nieznany serwer 10\.0\.2\.2'
+    'tunel (tofu)'      = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(tofu\)"
+    'ZDROWIE'           = $text -match '"action":"HEALTH"' -and $text -match '"protocol":"Cynober-Secure-1\.3"'
+    'db info'           = $text -match 'db Cynober-Secure-1\.3 ecdh hsl=true .* k1:[0-9a-f-]{24} \(tofu\)'
+    'db kim'            = $text -match 'db kim: ten węzeł k1:[0-9a-f-]{24} node_id [0-9a-f]{32}'
+    'db znane'          = $text -match "db znane: k1:[0-9a-f-]{24} node_id [0-9a-f]{32} tofu od .*\[10\.0\.2\.2:$dbPort\]"
+    'drugie połączenie' = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(znany\)"
     'LISTA ŚWIATÓW'     = $text -match '"action":"LIST_WORLDS"'
+    'db zapomnij'       = $text -match 'db zapomnij: [0-9a-f]{32} zapomniany' -and $text -match 'db znane: brak przypiętych węzłów'
     'linia jądra'       = [bool]$kcmd
     'sekret poza linią' = [bool]($kcmd -and $kcmd -notmatch 'KARM_PSK' -and $kcmd -notmatch 'KARM_HSS_PROFILE')
 }

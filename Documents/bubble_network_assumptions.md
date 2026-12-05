@@ -509,7 +509,7 @@ w próżni i żeby ewolucja (żywy klucz termiczny, Surface API) szła od realne
 | Komponent | Ścieżka (kanonicznie: `C:\Users\drwis\DBase`) | Rola |
 |-----------|-----------------------------------------------|------|
 | **Karmazynowy uścisk KSH-1.2** | `karmazyn_handshake.py` | symetryczny A↔B: krypto + wymiana phi-space + merge |
-| **Cynober-Secure-1.2** | `cynober_rpc.py` | wire: handshake → HSL → KarminQL RPC |
+| **Cynober-Secure-1.3** | `cynober_rpc.py`, `karmazyn_identity.py` | wire: handshake → podpis węzła (Ed25519 nad transkryptem) → HSL → KarminQL RPC; spec `DBase/docs/CYNOBER_IDENTITY.md` |
 | **HSS (Ring-LWE KEM)** | `karmazyn_hss.py` (+ `karmazyn_hss_ntt.py`) | negocjacja klucza post-kwant (profile proto/standard/production) |
 | **HSL** | `karmazyn_hsl.py` | sesja: Φ², epoka, PrismMask, AAD, opcjonalny QKD-seed |
 | **Klient / serwer** | `cynober_client.py`, `cynober_server.py`, `Cynober_db.py` | punkty dostępowe do przestrzeni |
