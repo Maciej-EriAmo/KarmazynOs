@@ -18,7 +18,7 @@ karmazyn_lua = { path = "../karmazyn_lua" }
 # świat DBase (KAFD/KAFX) jako trwałość Store
 karmazyn_kafd = { path = "../karmazyn_kafd", features = ["substrate"] }
 getrandom = "0.2"
-# dedykowane połączenie z Karmin_DB (Cynober-Secure-1.2 + HSL)
+# dedykowane połączenie z Karmin_DB (Cynober-Secure-1.3: podpis węzła + HSL)
 karmazyn_cynober = { path = "../karmazyn_cynober" }
 # minister kcc: własny kompilator K0 → C99 (Tor B), jako biblioteka
 kcc = { path = "../../toolchain/kcc" }
