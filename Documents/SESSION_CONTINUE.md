@@ -1,8 +1,9 @@
 # SESSION_CONTINUE — KarmazynOs (kontynuacja)
 
 **Data:** 2026-12-05 (koniec sesji)  
-**Repo Os:** `main` @ **`d9472d9`** (+ commit z tym plikiem i planem sieci)  
+**Repo Os:** `main` @ **`7372111`** (+ commit z tym plikiem)  
 **DBase:** `master` @ **`5074d7b`**, zsynchronizowany z originem  
+**Karmin_Ae:** `main` @ **`63e1482`** (listener) · **model_Ai_breit:** `master` @ **`ce1f4a0`** (`holon_backend.py`)  
 **Kanon:** [`KANON.md`](KANON.md) — jądro Linuksa jest nośnikiem (proces, sterowniki). System plików to bąble i atomy w KAFD. Sieć to Cynober-Secure-1.3/HSL do Karmin_DB.
 
 **Zasada konstrukcji (2026-11-02):** tylko jądro jest z Linuksa. Element systemu jest bąblem i atomami w Store, a jego życiem rządzi T×reach. Plik, katalog, proces potomny, sygnał, kod wyjścia, ścieżka XDG to szczegóły nośnika — nie model i nie to, co widać w UI. Budowa zgodna z Linuksem jest błędem konstrukcyjnym. Przemianowanie nie jest naprawą.
@@ -21,7 +22,7 @@
 | KAFD natywnie | `native/karmazyn_kafd`: v2.0/v2.1/KTIX/v1-odczyt, KAFS, dziennik, compact, KAFX/KX1, świat DBase (`world`, cecha `substrate`), `WorldLog` — bajt w bajt z Pythonem |
 | Sieć | `KARMAZYN_IP` / `KARMAZYN_GW` (grub.cfg: QEMU, host = 10.0.2.2), virtio_net; `KARM_PSK`, `KARM_HSS_PROFILE` i `server_pk` z aktywnego profilu w `/data/cynober/client.json` (obok `master.key`); brak pliku = ECDH, `proto` = HSS proto |
 | Karmin_DB | `native/karmazyn_cynober`: **Cynober-Secure-1.3** — serwer podpisuje transkrypt kluczem Ed25519 węzła, klient go przypina (`/data/cynober/znane_wezly.json`); klucz węzła `/data/cynober/node_key.kafx` (bez dysku: do końca sesji). ECDH, HSS `proto`/`standard`/`production`, HSL-1.1, PSK, QKD, media przez ramki KAFS (`put_media`/`get_media` w bibliotece). Shell: `db connect` (nieznany serwer: pytanie o odcisk na terminalu, bez terminala odmowa) / `db <KarminQL>` / `db info` (kafs=, odcisk, źródło zaufania) / `db kim` / `db znane` / `db zapomnij` / `db close` — poleceń mediów w shellu jeszcze nie ma. Spec: `DBase/docs/CYNOBER_IDENTITY.md` |
-| Agent | `agent pytaj / czytaj / status / czyść` (`agent.rs`): bąbel `km_<id>` w Karmin_DB przez otwarty `db`; stan lokalny w bąblu `agent` Store. Szyna we wspólnym świecie `karmin_ae` (`KARMAZYN_AGENT_WORLD` / `KM_WORLD`; bez świata każde połączenie ma własny magazyn). Listener na hoście: `C:\Users\drwis\Karmin_Ae\karmazyn_listener.py` (poza repo). Bramka `qemu_agent.ps1` (mock LLM) |
+| Agent | `agent pytaj / czytaj / status / czyść` (`agent.rs`): bąbel `km_<id>` w Karmin_DB przez otwarty `db`; stan lokalny w bąblu `agent` Store. Szyna we wspólnym świecie `karmin_ae` (`KARMAZYN_AGENT_WORLD` / `KM_WORLD`; bez świata każde połączenie ma własny magazyn). Listener na hoście: `karmazyn_listener.py` w repo Karmin_Ae. LLM: `holon_llm` (konfiguracja: Ollama `gemma3:4b` — na tej maszynie niezainstalowana) albo model Most z `model_Ai_breit` (`holon_backend.py --listen`). Bramka `qemu_agent.ps1` (mock LLM) |
 | Narzędzia | bąbel kodu: etykieta = nazwa, źródło w atomie `src` (E=`lua`), bąbel jest korzeniem. `tool <etykieta>`, `require` po `code.link` albo w górę rodziców, `nano`/`edit` na źródle. `lua_bin/` jest ziarnem wchłanianym przez PID 1 |
 | Program na fs | `edit <katalog>/<plik>` zapisuje plik w bąblu `fs` (katalog = bąbel, plik = atom). `run <katalog>/<plik>` uruchamia rodzaj `lua` w tym samym Store. Z `/dev/vda` kopia jest w `/data/fs` i wraca ze światem. Bez dysku (`qemu_serial`) plik żyje do wyłączenia |
 | Epoki | PID 1 ma zegar epok: `KARMAZYN_TICK_MS=2000` w `grub.cfg` (0 = tylko `tick`/`settle`; na hoście domyślnie wyłączony). Epoka = tick Store + epoka sesji Lua + krok servitorów. Wejście czyta wątek, jedna linia na żądanie (`edit`, `nano` mają klawiaturę dla siebie). Linia startowa `epoki — co 2000 ms` |
@@ -63,8 +64,9 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
    - płyta i listener się nie widziały: bez `WYBIERZ ŚWIAT` każde połączenie ma efemeryczny magazyn; teraz wspólny świat `karmin_ae`, wybierany osobnym zapytaniem (serwer nie przyjmuje go jako linii skryptu);
    - `agent czytaj` czytał stan zapytania zamiast pola bąbla z `data`;
    - listener szukał wierszy w `results`, a są w `results[].rows`.
-   Obie strony zdejmują escapowanie cudzysłowów, które KarminQL zapisuje dosłownie. Poprawki listenera są w `C:\Users\drwis\Karmin_Ae` (plik nieśledzony).
-4. **Plan stosu sieciowego** `Documents/net_stack_plan.md` zacommitowany z tym plikiem.
+   Obie strony zdejmują escapowanie cudzysłowów, które KarminQL zapisuje dosłownie. Płyta: PR #116 (`7372111`); listener: Karmin_Ae PR #3 (`63e1482`).
+4. **Plan stosu sieciowego** `Documents/net_stack_plan.md` zacommitowany (PR #115).
+5. **Pierwsze użycie modelu Most poza testami.** Szyna agenta z prawdziwym modelem neuronowym zamiast mocka: `most_seed0.pt` (3 287 684 param., bajtowy, WikiText-2) z `model_Ai_breit/runs/20261006_080933_lm_medium_wikitext_holdout`. Płyta → Karmin_DB → listener → Most → płyta; odpowiedź na płycie znak w znak z generacją (400 znaków, ~3,5 s na CPU), widoczny stan pośredni „przetwarza”. Model nie jest uczony na instrukcjach — pisze tekst w stylu Wikipedii, więc to test szyny, nie jakości odpowiedzi. Adapter: `model_Ai_breit/holon_backend.py` (PR #1 tamtego repo): `MostChat`, `register_with_holon()`, CLI `python holon_backend.py "tekst"` i `--listen`.
 
 ## Domknięte w sesji 2026-11-20
 
@@ -94,11 +96,12 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
 
 ## Do zrobienia w następnej sesji
 
-0. **Agent z prawdziwym LLM** (end to end na mocku działa: `qemu_agent.ps1`):
-   - z prawdziwym backendem zmienia się tylko treść; sprawdzić długie odpowiedzi (limit `MAX_TEKST`, nowe linie zamieniane na spacje);
+0. **Agent z modelem konwersacyjnym** (szyna działa na mocku i na modelu Most; brakuje modelu, który odpowiada na pytania):
+   - na tej maszynie nie ma Ollamy (konfiguracja Holona: `gemma3:4b`) ani kluczy do chmury — zainstalować Ollamę i `ollama pull gemma3:4b` albo podać klucz;
+   - z prawdziwym backendem sprawdzić długie odpowiedzi (limit `MAX_TEKST`, nowe linie zamieniane na spacje) i polskie znaki w odpowiedzi (Most dał tylko ASCII);
    - auth na serwerze: świat `karmin_ae` wymaga roli admin do utworzenia i writer do zapisu;
    - Cynober 1.3: listener łączy się przez `CynoberClient` bez pytania o odcisk — działa jako ten sam węzeł (ten sam `CYNOBER_DATA_HOME` co serwer) albo z `CYNOBER_SERVER_PK` / `server_pk` w profilu;
-   - zacommitować listener w repo Karmin_Ae.
+   - opcjonalnie: wariant bramki `qemu_agent.ps1` z Mostem (listener przez `holon_backend.py --listen`, oczekiwana odpowiedź z CLI — generacja ma stały seed); dziś tylko w scratchpadzie sesji.
 
 1. **Stos sieciowy faza 1–2** (plan: `Documents/net_stack_plan.md`):
    - Faza 2 najpierw: polecenia `net status / net down` w Rust (`net_cmd` w main.rs)
