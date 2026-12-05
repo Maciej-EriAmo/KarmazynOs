@@ -414,6 +414,7 @@ dependencies = [
  "karmazyn_substrate",
  "kcc",
  "libc",
+ "serde_json",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@
 //! Commands: help | version | stats | atom | … | save | load | dziennik | czas | servitor | quit
 //! Lisp guest: line starting with `(` → karmazyn_lisp::Evaluator::eval_line.
 
+mod agent;
 mod console;
 mod czas;
 mod disk;
@@ -305,6 +306,11 @@ fn dispatch(app: &App, line: &str) -> Outcome {
     }
     if let Some(rest) = t.strip_prefix("db ").or_else(|| t.strip_prefix("db\t")) {
         return db_cmd(app, rest);
+    }
+    // interfejs agenta Karmin_Ae przez Karmin_DB
+    if t == "agent" || t.starts_with("agent ") || t.starts_with("agent\t") {
+        let parts: Vec<&str> = t.split_whitespace().collect();
+        return agent::agent_cmd(&app.store, &app.db, &parts);
     }
     if t == "tool" || t == ":tool" || t == ":tools" {
         return run_tool(app, "");
