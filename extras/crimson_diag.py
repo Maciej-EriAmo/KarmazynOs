@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """
-crimson_diag.py — Diagnostyk Łączności Crimson (v1.0.0)
+crimson_diag.py — Diagnostyk Łączności Crimson (v1.1.0)
 ========================================================
-Narzędzie diagnostyczne protokołu Crimson Handshake.
+Narzędzie diagnostyczne protokołu Crimson Handshake (crimson-1.4).
+Tożsamość peera potwierdza tag HMAC kluczem z sekretu _p2s nad
+transkryptem kroków 0–1 (`crimson_network.exchange_auth`), nie dawny
+commitment z jawnych phi2_bytes.
 Sprawdza każdy krok połączenia między dwoma węzłami KarmazynOS
 i raportuje dokładnie gdzie i dlaczego coś nie działa.
 
@@ -20,7 +23,6 @@ Użycie:
 
 import argparse
 import hashlib
-import hmac
 import json
 import os
 import queue
@@ -233,21 +235,23 @@ class CrimsonDiag:
             s.fail(str(e))
             return False
 
-    def check_commitment(self) -> bool:
-        s = self._step("Generacja commitment")
+    def check_auth_key(self) -> bool:
+        s = self._step("Tag uwierzytelnienia (_p2s)")
         try:
-            nonce      = os.urandom(16)
-            my_phi_id  = self.karmazyn.get_phi_id()
-            commitment = self.karmazyn.get_p2s_commitment(nonce, my_phi_id)
-            if len(commitment) != 32:
-                s.fail(f"zła długość: {len(commitment)}")
+            from crimson_network import auth_tag
+            p2s = self.karmazyn.phi._p2s
+            th = hashlib.sha256(os.urandom(16)).digest()
+            tag = auth_tag(p2s, th, "A")
+            if len(tag) != 32:
+                s.fail(f"zła długość: {len(tag)}")
                 return False
-            # Deterministyczność
-            c2 = self.karmazyn.get_p2s_commitment(nonce, my_phi_id)
-            if commitment != c2:
-                s.fail("commitment nie jest deterministyczny")
+            if tag != auth_tag(p2s, th, "A"):
+                s.fail("tag nie jest deterministyczny")
                 return False
-            s.ok("32 bajty, deterministyczny")
+            if tag == auth_tag(p2s, th, "B"):
+                s.fail("tag nie rozróżnia ról")
+                return False
+            s.ok("32 bajty, deterministyczny, role rozdzielone")
             return True
         except Exception as e:
             s.fail(str(e))
@@ -348,7 +352,7 @@ class CrimsonDiag:
         ok &= self.check_p2s_readable()
         ok &= self.check_immortal_protection()
         ok &= self.check_phi2_vector()
-        ok &= self.check_commitment()
+        ok &= self.check_auth_key()
         print()
         return ok
 
@@ -427,72 +431,55 @@ class CrimsonDiag:
                              is_initiator: bool, peer_address: str):
         print(BOLD("  ── Diagnostyka handshake ────────────────────────────"))
 
-        # Import KeyExchange z crimson_network
         try:
-            from crimson_network import KeyExchange, NodeRegistry
+            from crimson_network import (
+                CRIMSON_VERSION, NodeRegistry, TranscriptSock,
+                bind_session_key, exchange_auth, transcript_hash,
+            )
         except ImportError as e:
             self._step("Import crimson_network").fail(str(e))
             return
 
         K = None
         peer_frame = None
-        my_nonce = os.urandom(16)
         my_phi_id = self.karmazyn.get_phi_id()
+        raw_sock = sock
+        sock = TranscriptSock(raw_sock)
 
         # ── KROK 0: WYMIANA Φ-ID ─────────────────────────────────────────
         s0 = self._step("Krok 0: wymiana Φ-ID")
         try:
-            def build_frame(peer_phi_id_hex):
-                phi2_hex   = self.karmazyn.phi.phi2_bytes().hex()
-                commitment = self.karmazyn.get_p2s_commitment(
-                    my_nonce, peer_phi_id_hex
-                )
-                b_obj = self.karmazyn.bubbles.get_by_label(
-                    self.karmazyn._P2S_BUBBLE_LABEL
-                )
-                return json.dumps({
-                    "phi_id":     my_phi_id,
-                    "nonce":      my_nonce.hex(),
-                    "commitment": commitment.hex(),
-                    "phi2_hex":   phi2_hex,
-                    "bubble_id":  b_obj.id if b_obj else "",
-                    "version":    "crimson-1.3",
-                }, separators=(',', ':')).encode()
-
-            def parse_frame(data):
-                f = json.loads(data.decode())
-                f["nonce_bytes"]      = bytes.fromhex(f["nonce"])
-                f["commitment_bytes"] = bytes.fromhex(f["commitment"])
-                f["phi2_bytes"]       = bytes.fromhex(f["phi2_hex"])
-                f.setdefault("bubble_id", "")
-                return f
+            my_frame = json.dumps({
+                "phi_id":   my_phi_id,
+                "nonce":    os.urandom(16).hex(),
+                "phi2_hex": self.karmazyn.phi.phi2_bytes().hex(),
+                "version":  CRIMSON_VERSION,
+            }, separators=(',', ':')).encode()
 
             if is_initiator:
-                self._send_frame(sock, build_frame(""))
+                self._send_frame(sock, my_frame)
                 raw = self._recv_frame(sock)
-                if not raw: raise ConnectionError("brak ramki od serwera")
-                peer_frame = parse_frame(raw)
-                self._send_frame(sock, build_frame(peer_frame["phi_id"]))
             else:
                 raw = self._recv_frame(sock)
-                if not raw: raise ConnectionError("brak ramki od klienta")
-                peer_frame = parse_frame(raw)
-                self._send_frame(sock, build_frame(peer_frame["phi_id"]))
-                raw = self._recv_frame(sock)
-                if not raw: raise ConnectionError("brak ramki commitment")
-                peer_frame = parse_frame(raw)
+                self._send_frame(sock, my_frame)
+            if not raw: raise ConnectionError("brak ramki tożsamości peera")
+            peer_frame = json.loads(raw.decode())
+            if peer_frame.get("version") != CRIMSON_VERSION:
+                raise ValueError(f"wersja peera {peer_frame.get('version')!r} "
+                                 f"≠ {CRIMSON_VERSION}")
+            peer_frame["phi2_bytes"] = bytes.fromhex(peer_frame["phi2_hex"])
 
             self.peer_info = {
                 "phi_id":   peer_frame["phi_id"],
                 "phi2_hex": peer_frame["phi2_hex"],
                 "address":  peer_address,
             }
-            s0.ok(f"peer Φ-ID={peer_frame['phi_id'][:16]}…")
+            s0.ok(f"peer Φ-ID={peer_frame['phi_id'][:16]}… (jawne, jeszcze niepotwierdzone)")
             print(f"       {DIM('Peer Φ-ID:   ')}{CYAN(peer_frame['phi_id'])}")
             print(f"       {DIM('Peer phi2:   ')}{DIM(peer_frame['phi2_hex'][:40]+'…')}")
         except Exception as e:
             s0.fail(str(e))
-            sock.close(); return
+            raw_sock.close(); return
 
         # ── KROK 0b: REJESTR TOFU ────────────────────────────────────────
         s0b = self._step("Krok 0b: rejestr TOFU")
@@ -508,7 +495,7 @@ class CrimsonDiag:
                     s0b.ok(f"znany węzeł: '{node.get('name', '?')}' phi2 OK")
                 else:
                     s0b.fail("ALARM: phi2_hex niezgodny z rejestrem!")
-                    sock.close(); return
+                    raw_sock.close(); return
             else:
                 registry.register(peer_phi_id, peer_frame["phi2_hex"],
                                   address=peer_address)
@@ -522,11 +509,30 @@ class CrimsonDiag:
             K, kem_mode = self._diag_kem(sock, is_initiator)
             if K is None:
                 s1.fail("wymiana kluczy nieudana")
-                sock.close(); return
+                raw_sock.close(); return
             s1.ok(f"tryb={kem_mode}  K={K.hex()[:16]}…")
         except Exception as e:
             s1.fail(str(e))
-            sock.close(); return
+            raw_sock.close(); return
+
+        # ── KROK 1b: UWIERZYTELNIENIE SEKRETEM _p2s ──────────────────────
+        s1b = self._step("Krok 1b: uwierzytelnienie (tag z sekretu)")
+        try:
+            th = transcript_hash(sock.log)
+            ok_auth = exchange_auth(
+                lambda b: self._send_frame(raw_sock, b),
+                lambda: self._recv_frame(raw_sock),
+                self.karmazyn.phi._p2s, th, is_initiator,
+            )
+            if not ok_auth:
+                s1b.fail("zły tag – peer nie ma sekretu tożsamości albo ramka zmieniona (MITM)")
+                raw_sock.close(); return
+            s1b.ok(f"tag OK – peer zna _p2s  th={th.hex()[:16]}…")
+            K = bind_session_key(K, th)
+            sock = raw_sock
+        except Exception as e:
+            s1b.fail(str(e))
+            raw_sock.close(); return
 
         # ── KROK 2: ZAŚLEPIONE Φ² ────────────────────────────────────────
         s2 = self._step("Krok 2: wymiana zaślepionych Φ²")
@@ -567,34 +573,6 @@ class CrimsonDiag:
                 sock.close(); return
         except Exception as e:
             s3.fail(str(e))
-            sock.close(); return
-
-        # ── KROK 4: COMMITMENT ───────────────────────────────────────────
-        s4 = self._step("Krok 4: weryfikacja commitment")
-        try:
-            peer_phi2_bytes_from_frame = peer_frame["phi2_bytes"]
-            # bubble_id z ramki tożsamości (jawny identyfikator bąbla peera)
-            peer_bubble_id = peer_frame.get("bubble_id", "").encode()
-            peer_bkey = hashlib.sha256(
-                peer_phi2_bytes_from_frame + b"bubble:" + peer_bubble_id
-            ).digest()
-            peer_phi_id_bytes = bytes.fromhex(peer_frame["phi_id"])
-            my_phi_id_bytes   = bytes.fromhex(my_phi_id)
-            expected = hmac.HMAC(
-                peer_bkey,
-                peer_phi_id_bytes + peer_frame["nonce_bytes"] + my_phi_id_bytes,
-                hashlib.sha256
-            ).digest()
-            ok_commit = hmac.compare_digest(expected, peer_frame["commitment_bytes"])
-            if ok_commit:
-                s4.ok("HMAC OK – Φ-ID peera jest autentyczny")
-            else:
-                s4.fail("HMAC MISMATCH – możliwy MITM lub uszkodzony bąbel")
-                self._send_result(sock, False)
-                self._recv_result(sock)
-                sock.close(); return
-        except Exception as e:
-            s4.fail(str(e))
             sock.close(); return
 
         # ── KROK 5: CRIMSON KEY ──────────────────────────────────────────
@@ -730,9 +708,9 @@ class CrimsonDiag:
             print("      To normalne jeśli łączysz dwa różne węzły.")
             print("      Rezonans = 1.0 tylko gdy oba węzły mają ten sam _p2s.")
 
-        if any("commitment" in l.lower() for l in labels):
-            print("    • Commitment MISMATCH – możliwy atak MITM lub")
-            print("      uszkodzony/podmieniony bąbel tożsamości.")
+        if any("uwierzytelnienie" in l.lower() for l in labels):
+            print("    • Zły tag – peer nie zna _p2s (inny węzeł albo podszywanie się)")
+            print("      albo ramka zmieniona po drodze (MITM).")
 
         if any("TCP" in l or "connect" in l.lower() for l in labels):
             print("    • Problem sieciowy – sprawdź:")

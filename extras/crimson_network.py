@@ -1,6 +1,15 @@
 """
-crimson_network.py – Karmazynowa Warstwa Sieciowa (v1.3.0)
+crimson_network.py – Karmazynowa Warstwa Sieciowa (v1.4.0)
 ===========================================================
+Zmiany v1.4.0 (raport bezpieczeństwa, punkty 1–2):
+  [fix]  Uwierzytelnienie z sekretu: kanał otwierają tylko węzły z tym samym
+         _p2s, więc tag HMAC kluczem z _p2s (nigdy nie wysyłanym) nad
+         transkryptem kroków 0–1 dowodzi posiadania sekretu. Dawny commitment
+         liczono z jawnych phi2_bytes i bubble_id — każdy podsłuch go odtwarzał.
+  [fix]  Klucz sesji K wiązany z transkryptem: pośrednik, który zmieni ramkę,
+         nie dostanie zgodnego klucza ani tagu.
+  [zmiana] Ramka tożsamości crimson-1.4 bez commitment i bubble_id; krok 0
+         to dwie ramki (A→B, B→A).
 Zmiany v1.3.0:
   [nowe] NodeRegistry – rejestr znanych węzłów (TOFU)
   [nowe] Krok 0 handshake – wymiana Φ-ID, nonce, commitment, phi2_bytes_hex
@@ -18,7 +27,6 @@ import hmac
 import json
 import os
 import time
-import numpy as np
 from typing import Optional, Callable, Dict
 
 try:
@@ -39,8 +47,67 @@ def _ecdh_modules():
     from cryptography.hazmat.primitives import serialization
     return ec, serialization
 
-# Rozmiar nagłówka Φ-ID: phi_id(32) + nonce(16) + commitment(32) + phi2_bytes_hex(64) = 144 bajtów
-_HANDSHAKE_HEADER_SIZE = 32 + 16 + 32 + 64
+CRIMSON_VERSION = "crimson-1.4"
+_TH_LABEL = b"crimson-th-v1\0"
+_AUTH_LABEL = b"crimson-auth-v1"
+_KEY_LABEL = b"crimson-key-v1"
+
+
+class TranscriptSock:
+    """Gniazdo, które zapisuje bajty kroków 0–1 (ramki z nagłówkiem długości).
+
+    Uścisk idzie krok po kroku, więc obie strony zapisują ten sam ciąg.
+    """
+
+    def __init__(self, sock):
+        self._sock = sock
+        self.log = bytearray()
+
+    def sendall(self, data):
+        self.log += data
+        return self._sock.sendall(data)
+
+    def recv(self, n):
+        d = self._sock.recv(n)
+        self.log += d
+        return d
+
+    def __getattr__(self, name):
+        return getattr(self._sock, name)
+
+
+def transcript_hash(log: bytes) -> bytes:
+    return hashlib.sha256(_TH_LABEL + bytes(log)).digest()
+
+
+def auth_tag(p2s: bytes, th: bytes, role: str) -> bytes:
+    """Tag roli ("A" inicjator, "B" odpowiadający) kluczem z sekretu _p2s.
+
+    _p2s nie opuszcza węzła; phi2_bytes, phi_id i bubble_id są jawne, więc
+    nic z nich nie pozwala policzyć tego tagu.
+    """
+    k_id = hmac.new(p2s, _AUTH_LABEL, hashlib.sha256).digest()
+    k_auth = hmac.new(k_id, _AUTH_LABEL + b"|" + th, hashlib.sha256).digest()
+    return hmac.new(k_auth, role.encode("ascii"), hashlib.sha256).digest()
+
+
+def bind_session_key(K: bytes, th: bytes) -> bytes:
+    """Klucz KEM związany z transkryptem — wchodzi w zaślepienie i crimson_key."""
+    return hmac.new(K, _KEY_LABEL + th, hashlib.sha256).digest()
+
+
+def exchange_auth(send, recv, p2s: bytes, th: bytes, is_initiator: bool) -> bool:
+    """A wysyła tag pierwszy; B sprawdza i dopiero wtedy odpowiada swoim."""
+    mine, theirs = ("A", "B") if is_initiator else ("B", "A")
+    if is_initiator:
+        send(auth_tag(p2s, th, mine))
+        got = recv()
+        return bool(got) and hmac.compare_digest(got, auth_tag(p2s, th, theirs))
+    got = recv()
+    if not got or not hmac.compare_digest(got, auth_tag(p2s, th, theirs)):
+        return False
+    send(auth_tag(p2s, th, mine))
+    return True
 
 
 class NodeRegistry:
@@ -209,87 +276,36 @@ class CrimsonNetwork:
 
     # ──────────────────────────── KROK 0: WYMIANA Φ-ID ──────────────────
 
-    def _build_identity_frame(self, peer_phi_id: str, nonce: bytes) -> bytes:
+    def _build_identity_frame(self, nonce: bytes) -> bytes:
+        """Ramka tożsamości: jawne Φ-ID, nonce i phi2_hex (odcisk do rejestru).
+
+        Nie ma w niej niczego, co dowodzi tożsamości — dowodem jest tag
+        z `exchange_auth` po wymianie kluczy.
         """
-        Buduje ramkę tożsamości (144 bajty):
-          phi_id(32 hex bytes→16B wysyłamy jako 32 hex chars = 32B)
-          + nonce(16B)
-          + commitment(32B)
-          + phi2_bytes_hex(64 hex chars = 32B hash → wysyłamy jako 64B hex)
-
-        Zakodowane jako JSON dla czytelności i rozszerzalności.
-        """
-        phi_id = self.karmazyn.get_phi_id()                    # 32 hex chars
-        phi2_hex = self.karmazyn.phi.phi2_bytes().hex()         # 64 hex chars
-        commitment = self.karmazyn.get_p2s_commitment(nonce, peer_phi_id)
-
-        # bubble_id to jawny identyfikator bąbla – potrzebny peerowi
-        # do odtworzenia bubble_key = sha256(phi2_bytes + 'bubble:' + bid)
-        b_identity = self.karmazyn.bubbles.get_by_label(
-            KarmazynOS._P2S_BUBBLE_LABEL
-        )
-        bubble_id = b_identity.id if b_identity else ""
-
         frame = {
-            "phi_id":     phi_id,
-            "nonce":      nonce.hex(),
-            "commitment": commitment.hex(),
-            "phi2_hex":   phi2_hex,
-            "bubble_id":  bubble_id,
-            "version":    "crimson-1.3",
+            "phi_id":   self.karmazyn.get_phi_id(),
+            "nonce":    nonce.hex(),
+            "phi2_hex": self.karmazyn.phi.phi2_bytes().hex(),
+            "version":  CRIMSON_VERSION,
         }
         return json.dumps(frame, separators=(',', ':')).encode('utf-8')
 
     def _parse_identity_frame(self, data: bytes) -> Optional[dict]:
         try:
             frame = json.loads(data.decode('utf-8'))
-            required = {"phi_id", "nonce", "commitment", "phi2_hex", "bubble_id", "version"}
+            required = {"phi_id", "nonce", "phi2_hex", "version"}
             if not required.issubset(frame.keys()):
                 return None
-            # Konwersja z hex
-            frame["nonce_bytes"]      = bytes.fromhex(frame["nonce"])
-            frame["commitment_bytes"] = bytes.fromhex(frame["commitment"])
-            frame["phi2_bytes"]       = bytes.fromhex(frame["phi2_hex"])
+            if frame["version"] != CRIMSON_VERSION:
+                print(f"[!] Niezgodna wersja uścisku: {frame['version']!r} "
+                      f"(oczekiwano {CRIMSON_VERSION})")
+                return None
+            frame["nonce_bytes"] = bytes.fromhex(frame["nonce"])
+            frame["phi2_bytes"]  = bytes.fromhex(frame["phi2_hex"])
             return frame
         except Exception as e:
             print(f"[!] Błąd parsowania ramki tożsamości: {e}")
             return None
-
-    def _verify_commitment(self, peer_frame: dict, my_phi_id: str,
-                            peer_phi2_recovered: np.ndarray) -> bool:
-        """
-        Weryfikuje commitment peera używając jego phi2_bytes z kroku 0
-        (jawny hash) i odzyskanego phi2 wektora z rezonansu.
-
-        Używamy phi2_bytes z ramki (jawne, nie sekret) do odtworzenia
-        bubble_key peera i weryfikacji HMAC.
-        """
-        peer_phi_id     = peer_frame["phi_id"]
-        peer_nonce      = peer_frame["nonce_bytes"]
-        peer_commitment = peer_frame["commitment_bytes"]
-        peer_phi2_bytes = peer_frame["phi2_bytes"]  # sha256(_p2s+'phi2-v1') – jawne
-        # phi2_bytes nie jest hashem wektora. Wektor z rezonansu tylko odrzuca śmieci.
-        recovered = np.asarray(peer_phi2_recovered, dtype=np.float64).ravel()
-        if recovered.size == 0 or not np.all(np.isfinite(recovered)):
-            return False
-
-        # Odtworzenie bubble_key peera z jego phi2_bytes i bubble_id
-        # bubble_id przesłany jawnie w ramce tożsamości (krok 0)
-        peer_bubble_id = peer_frame.get("bubble_id", "").encode()
-        peer_bubble_key = hashlib.sha256(
-            peer_phi2_bytes + b"bubble:" + peer_bubble_id
-        ).digest()
-
-        # Rekonstrukcja oczekiwanego commitment
-        peer_phi_id_bytes = bytes.fromhex(peer_phi_id)
-        my_phi_id_bytes   = bytes.fromhex(my_phi_id)
-        expected = hmac.HMAC(
-            peer_bubble_key,
-            peer_phi_id_bytes + peer_nonce + my_phi_id_bytes,
-            hashlib.sha256
-        ).digest()
-
-        return hmac.compare_digest(expected, peer_commitment)
 
     def _check_registry(self, peer_frame: dict, address: str) -> bool:
         """
@@ -376,68 +392,40 @@ class CrimsonNetwork:
     def _perform_handshake(self, sock: socket.socket,
                            is_initiator: bool, peer_address: str):
         """
-        Pełny Karmazynowy Uścisk Dłoni v1.3:
+        Pełny Karmazynowy Uścisk Dłoni v1.4:
 
-        Krok 0: Wymiana ramek tożsamości (Φ-ID + nonce + commitment + phi2_hex)
+        Krok 0: Wymiana ramek tożsamości (Φ-ID + nonce + phi2_hex), A→B, B→A
         Krok 1: Wymiana kluczy KEM (Kyber/ECDH)
-        Krok 2: Wymiana zaślepionych wektorów Φ²
-        Krok 3: Weryfikacja rezonansu + weryfikacja commitment
+        Krok 1b: Tagi HMAC kluczem z _p2s nad transkryptem kroków 0–1
+        Krok 2: Wymiana zaślepionych wektorów Φ² (klucz związany z transkryptem)
+        Krok 3: Weryfikacja rezonansu
         Krok 4: Potwierdzenie kanału
         """
         kem = KeyExchange()
         print(f"[*] Tryb wymiany kluczy: {kem.mode}")
-        my_phi_id = self.karmazyn.get_phi_id()
+        raw_sock = sock
+        sock = TranscriptSock(raw_sock)
 
         try:
             # ── KROK 0: WYMIANA Φ-ID ─────────────────────────────────────
-            my_nonce = os.urandom(16)
-
+            my_frame_bytes = self._build_identity_frame(os.urandom(16))
             if is_initiator:
-                # A wysyła ramkę tożsamości (peer_phi_id jeszcze nieznane – pusty string)
-                my_frame_bytes = self._build_identity_frame("", my_nonce)
                 self._send_frame(sock, my_frame_bytes)
-
                 peer_frame_bytes = self._recv_frame(sock)
-                if not peer_frame_bytes:
-                    raise ConnectionError("Nie odebrano ramki tożsamości")
-                peer_frame = self._parse_identity_frame(peer_frame_bytes)
-                if not peer_frame:
-                    raise ConnectionError("Nieprawidłowa ramka tożsamości")
-
-                # Teraz znamy peer_phi_id – wysyłamy ponownie z commitment
-                my_frame_bytes = self._build_identity_frame(
-                    peer_frame["phi_id"], my_nonce
-                )
-                self._send_frame(sock, my_frame_bytes)
-
             else:
-                # B odbiera ramkę A (bez commitment do B bo A nie znał phi_id B)
                 peer_frame_bytes = self._recv_frame(sock)
-                if not peer_frame_bytes:
-                    raise ConnectionError("Nie odebrano ramki tożsamości")
-                peer_frame = self._parse_identity_frame(peer_frame_bytes)
-                if not peer_frame:
-                    raise ConnectionError("Nieprawidłowa ramka tożsamości")
-
-                # B wysyła swoją ramkę z commitment do A
-                my_frame_bytes = self._build_identity_frame(
-                    peer_frame["phi_id"], my_nonce
-                )
                 self._send_frame(sock, my_frame_bytes)
-
-                # B odbiera ponowną ramkę A (teraz z commitment)
-                peer_frame_bytes = self._recv_frame(sock)
-                if not peer_frame_bytes:
-                    raise ConnectionError("Nie odebrano ramki commitment")
-                peer_frame = self._parse_identity_frame(peer_frame_bytes)
-                if not peer_frame:
-                    raise ConnectionError("Nieprawidłowa ramka commitment")
+            if not peer_frame_bytes:
+                raise ConnectionError("Nie odebrano ramki tożsamości")
+            peer_frame = self._parse_identity_frame(peer_frame_bytes)
+            if not peer_frame:
+                raise ConnectionError("Nieprawidłowa ramka tożsamości")
 
             peer_phi_id = peer_frame["phi_id"]
 
-            # Sprawdzenie rejestru TOFU
+            # Sprawdzenie rejestru TOFU (odcisk jawny — tylko księgowość)
             if not self._check_registry(peer_frame, peer_address):
-                sock.close()
+                raw_sock.close()
                 return
 
             # ── KROK 1: WYMIANA KLUCZY KEM ───────────────────────────────
@@ -456,6 +444,22 @@ class CrimsonNetwork:
                 ct, K = kem.encapsulate(pk)
                 self._send_frame(sock, ct)
 
+            # ── KROK 1b: UWIERZYTELNIENIE SEKRETEM _p2s ─────────────────
+            th = transcript_hash(sock.log)
+            ok_auth = exchange_auth(
+                lambda b: self._send_frame(raw_sock, b),
+                lambda: self._recv_frame(raw_sock),
+                self.karmazyn.phi._p2s, th, is_initiator,
+            )
+            if not ok_auth:
+                print(f"[!!] Φ-ID={peer_phi_id[:16]}… nie udowodnił posiadania "
+                      f"sekretu tożsamości (zły tag albo zmieniona ramka). Rozłączam.")
+                raw_sock.close()
+                return
+            print(f"[+] Tożsamość potwierdzona tagiem dla {peer_phi_id[:16]}…")
+            K = bind_session_key(K, th)
+            sock = raw_sock
+
             # ── KROK 2: WYMIANA ZAŚLEPIONYCH Φ² ─────────────────────────
             dim = 128
             my_tag  = "blind-A" if is_initiator else "blind-B"
@@ -467,9 +471,8 @@ class CrimsonNetwork:
             if not peer_blinded:
                 raise ConnectionError("Nie odebrano zaślepionego Φ²")
 
-            # ── KROK 3: REZONANS + WERYFIKACJA COMMITMENT ────────────────
-            # Przekazujemy peer_phi2_bytes (z ramki tożsamości kroku 0)
-            # do karmazyn, żeby crimson_key był wyprowadzony z hasha (nie float32)
+            # ── KROK 3: REZONANS ────────────────────────────────────────
+            # crimson_key z hasha phi2_bytes (krok 0) i K związanego z transkryptem
             self.karmazyn._peer_phi2_bytes = peer_frame["phi2_bytes"]
             ok, confirm = self.karmazyn.crimson_handshake(
                 peer_blinded, is_initiator, K, peer_frame["phi2_hex"]
@@ -479,23 +482,6 @@ class CrimsonNetwork:
                 print("[-] Brak rezonansu – Cisza Termodynamiczna.")
                 sock.close()
                 return
-
-            # Weryfikacja commitment peera
-            # Odtwarzamy peer_phi2 z zaślepionego wektora do weryfikacji
-            peer_tag   = "blind-B" if is_initiator else "blind-A"
-            peer_blind = self.karmazyn._get_blinding(K, peer_tag, dim)
-            peer_phi2_recovered = (
-                np.frombuffer(peer_blinded, dtype=np.float32) - peer_blind
-            )
-
-            if not self._verify_commitment(peer_frame, my_phi_id,
-                                           peer_phi2_recovered):
-                print(f"[!!] COMMIT MISMATCH – Φ-ID={peer_phi_id[:16]}… "
-                      f"nie może udowodnić tożsamości. Rozłączam.")
-                sock.close()
-                return
-
-            print(f"[+] Commitment zweryfikowany dla {peer_phi_id[:16]}…")
 
             # ── KROK 4: POTWIERDZENIE ─────────────────────────────────────
             if is_initiator:
@@ -513,7 +499,7 @@ class CrimsonNetwork:
 
         except Exception as e:
             print(f"[!] Błąd uzgadniania: {e}")
-            sock.close()
+            raw_sock.close()
 
     # ──────────────────────────── SZYFROWANY KANAŁ ───────────────────────
 
