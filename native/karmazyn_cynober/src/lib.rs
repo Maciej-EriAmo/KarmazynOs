@@ -103,11 +103,20 @@ fn send_frame<W: Write>(w: &mut W, data: &[u8]) -> Result<()> {
 }
 
 fn recv_frame<R: Read>(r: &mut R) -> Result<Vec<u8>> {
+    recv_frame_max(r, FRAME_MAX)
+}
+
+/// Ramki handshake (caps, KEM, auth, HSL) przychodzą, zanim serwer jest
+/// uwierzytelniony: nieznany peer nie może kazać zarezerwować 64 MiB.
+/// Największa prawdziwa to `ack` HSS (n×8 B w hex) — dziesiątki KB.
+pub const HANDSHAKE_FRAME_MAX: usize = 1024 * 1024;
+
+fn recv_frame_max<R: Read>(r: &mut R, max: usize) -> Result<Vec<u8>> {
     let mut h = [0u8; 4];
     r.read_exact(&mut h)
         .map_err(|e| Error(format!("Połączenie zamknięte przed odebraniem danych ({e})")))?;
     let n = u32::from_be_bytes(h) as usize;
-    if n > FRAME_MAX {
+    if n > max {
         return err(format!("Ramka za duża: {n}"));
     }
     let mut b = vec![0u8; n];
@@ -181,7 +190,7 @@ fn send_logged(s: &mut TcpStream, log: &mut Vec<u8>, body: &[u8]) -> Result<()> 
 
 /// Odbiera ramkę JSON i dopisuje surowe bajty do transkryptu.
 fn recv_logged(s: &mut TcpStream, log: &mut Vec<u8>) -> Result<Value> {
-    let raw = recv_frame(s)?;
+    let raw = recv_frame_max(s, HANDSHAKE_FRAME_MAX)?;
     log_frame(log, &raw);
     serde_json::from_slice(&raw).map_err(|e| Error(format!("JSON: {e}")))
 }
@@ -722,11 +731,14 @@ fn send_hsl(s: &mut TcpStream, key: &[u8; 32], v: &Value, aad: &[u8]) -> Result<
     send_frame(s, &f)
 }
 
-fn recv_hsl(s: &mut TcpStream, key: &[u8; 32], aad: &[u8]) -> Result<Value> {
-    let raw = recv_frame(s)?;
+/// `allow_plain`: jawny JSON od starego peera (sesja 1.2 bez podpisu). W 1.3
+/// ramka HSL musi być w kopercie — jawna to ktoś wpięty w uwierzytelniony tunel.
+fn recv_hsl<R: Read>(s: &mut R, key: &[u8; 32], aad: &[u8], allow_plain: bool) -> Result<Value> {
+    let raw = recv_frame_max(s, HANDSHAKE_FRAME_MAX)?;
     let plain = match raw.strip_prefix(HSL_MAGIC) {
         Some(enc) => open(key, enc, aad)?,
-        None => raw, // stary peer: jawny JSON
+        None if allow_plain => raw,
+        None => return err("HSL: jawna ramka w sesji 1.3 — odrzucona"),
     };
     serde_json::from_slice(&plain).map_err(|e| Error(format!("HSL JSON: {e}")))
 }
@@ -779,7 +791,7 @@ impl Client {
         let mut log: Vec<u8> = Vec::new();
 
         // Faza 0: serwer mówi pierwszy — klient zna jego wersję, zanim wyśle swoje caps.
-        let raw = recv_frame(&mut s)?;
+        let raw = recv_frame_max(&mut s, HANDSHAKE_FRAME_MAX)?;
         log_frame(&mut log, &raw);
         let mut remote_caps: Value = serde_json::from_slice(&raw).map_err(|e| Error(format!("JSON: {e}")))?;
         if let Some(e) = remote_caps.get("error") {
@@ -855,7 +867,7 @@ impl Client {
             let th = identity::transcript_hash(&log);
             let (prk, k_auth) = identity::derive_keys(&kem_key, &th, psk.as_bytes());
             let own = identity::load_or_create_identity()?;
-            let raw = recv_frame(&mut s)?;
+            let raw = recv_frame_max(&mut s, HANDSHAKE_FRAME_MAX)?;
             let enc = raw
                 .strip_prefix(identity::AUTH_MAGIC)
                 .ok_or_else(|| Error("Auth: oczekiwano ramki uwierzytelnienia".into()))?;
@@ -905,7 +917,7 @@ impl Client {
         let hsl = if HSL_PROTO_VERSIONS.contains(&remote_ver.as_str())
             && remote_caps.get("hsl").is_some_and(|h| !h.is_null() && h != false)
         {
-            Some(Self::hsl_link(&mut s, &key, &local_caps, &remote_caps, &local_id, &remote_id)?)
+            Some(Self::hsl_link(&mut s, &key, &local_caps, &remote_caps, &local_id, &remote_id, authed)?)
         } else {
             None
         };
@@ -936,6 +948,7 @@ impl Client {
         remote_caps: &Value,
         local_id: &str,
         remote_id: &str,
+        authed: bool,
     ) -> Result<HslLink> {
         let phi2 = load_phi2();
         let qkd = load_qkd_seed()?;
@@ -965,7 +978,7 @@ impl Client {
             msg["qkd_fp"] = Value::from(fp.clone());
         }
         send_hsl(s, key, &msg, AAD_LINK)?;
-        let remote = recv_hsl(s, key, AAD_LINK)?;
+        let remote = recv_hsl(s, key, AAD_LINK, !authed)?;
         if remote.get("type").and_then(Value::as_str) != Some("hsl_link") {
             return err("HSL: oczekiwano hsl_link, otrzymano inny typ ramki");
         }
@@ -992,7 +1005,7 @@ impl Client {
 
         let s_target = prism_target(key, &commit_local, &commit_remote, epoch, qkd.as_deref());
         send_hsl(s, key, &json!({"type": "hsl_cap", "cap": capability_token(&s_target, "establish")}), AAD_CAP)?;
-        let cap = recv_hsl(s, key, AAD_CAP)?;
+        let cap = recv_hsl(s, key, AAD_CAP, !authed)?;
         if cap.get("type").and_then(Value::as_str) != Some("hsl_cap") {
             return err("HSL: oczekiwano hsl_cap");
         }
@@ -1301,6 +1314,24 @@ mod tests {
             ClientSecrets::default()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn handshake_frames_are_bounded_and_hsl_plain_only_without_auth() {
+        // nieuwierzytelniony peer zapowiada 64 MiB: odmowa przed alokacją
+        let big = ((HANDSHAKE_FRAME_MAX + 1) as u32).to_be_bytes().to_vec();
+        assert!(recv_frame_max(&mut std::io::Cursor::new(big), HANDSHAKE_FRAME_MAX).is_err());
+
+        let key = [4u8; 32];
+        let mut plain = Vec::new();
+        send_frame(&mut plain, br#"{"type":"hsl_link"}"#).unwrap();
+        let mut sealed = Vec::new();
+        let enc = seal(&key, br#"{"type":"hsl_link"}"#, AAD_LINK).unwrap();
+        send_frame(&mut sealed, &[HSL_MAGIC, enc.as_slice()].concat()).unwrap();
+        let rd = |b: &Vec<u8>, allow| recv_hsl(&mut std::io::Cursor::new(b.clone()), &key, AAD_LINK, allow);
+        assert!(rd(&plain, false).unwrap_err().0.contains("jawna ramka"));
+        assert_eq!(rd(&plain, true).unwrap()["type"], "hsl_link");
+        assert_eq!(rd(&sealed, false).unwrap()["type"], "hsl_link");
     }
 
     /// Płyta: jawny client.json zapieczętowany kluczem głównym; PSK nie leży

@@ -100,6 +100,8 @@ fn main() {
         // gość Lua (clear_screen) widzi terminal mimo rury konsoli
         env::set_var("KARMAZYN_TTY", "1");
     }
+    // przed `klucz` (zdejmuje KARMAZYN_PASSPHRASE ze środowiska)
+    let weakened = weakening_env();
     let thermal = true;
     let store = Store::new(thermal);
     let lisp = Evaluator::new(&store);
@@ -208,7 +210,7 @@ fn main() {
     app.journal.set(true);
     let czas_report = czas::check(&app.store);
     let period = epoch_period();
-    print_boot(&app, tools, &disk_line, &console_line, &net_line, &czas_report, period);
+    print_boot(&app, tools, &disk_line, &console_line, &net_line, &czas_report, period, &weakened);
     // stempel czasu jest treścią świata: zapis od razu, nie po pierwszym poleceniu
     autosync(&app);
     println!("karmazyn_shell {VERSION} — Stage 2 (native, no Python)");
@@ -594,6 +596,7 @@ fn print_boot(
     net: &Option<Result<String, String>>,
     czas: &czas::Report,
     period: Option<Duration>,
+    weakened: &[&str],
 ) {
     let color = console::is_terminal();
     let earlier = dziennik::count(&app.store);
@@ -633,6 +636,9 @@ fn print_boot(
         Some(Err(e)) => line(false, "net", e),
         None => {}
     }
+    if !weakened.is_empty() {
+        line(false, "ochrona", &format!("osłabiona przez środowisko (linia jądra): {}", weakened.join(", ")));
+    }
     line(czas.ok, "czas", &czas.detail);
     line(true, "dziennik", &format!("{earlier} wpisów z poprzednich sesji"));
     line(true, "servitory", &format!("{} w zasięgu", servitor::count(&app.store)));
@@ -640,6 +646,31 @@ fn print_boot(
         Some(p) => line(true, "epoki", &format!("co {} ms", p.as_millis())),
         None => line(true, "epoki", "tylko tick / settle"),
     }
+}
+
+/// Zmienne, które osłabiają ochronę. Na płycie przychodzą z linii jądra,
+/// więc siedzą w obrazie albo ktoś je dopisał w GRUB: start mówi o nich głośno.
+fn weakening_env() -> Vec<&'static str> {
+    let on = |k: &str| {
+        env::var(k).is_ok_and(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+    };
+    let set = |k: &str| env::var(k).is_ok_and(|v| !v.trim().is_empty());
+    let mut out = Vec::new();
+    for (k, weak) in [
+        ("CYNOBER_ALLOW_UNAUTH", on("CYNOBER_ALLOW_UNAUTH")),
+        ("CYNOBER_TOFU=accept", env::var("CYNOBER_TOFU").is_ok_and(|v| v.trim().eq_ignore_ascii_case("accept"))),
+        ("CYNOBER_FORCE_CRYPTO", set("CYNOBER_FORCE_CRYPTO")),
+        ("KARMAZYN_KAFD_PLAIN", on("KARMAZYN_KAFD_PLAIN")),
+        ("KARMAZYN_KAFD_LEGACY_XOR", on("KARMAZYN_KAFD_LEGACY_XOR")),
+        ("CYNOBER_MASTER_KEY", set("CYNOBER_MASTER_KEY") || set("KARMAZYN_MASTER_KEY")),
+        ("KARMAZYN_PASSPHRASE", set("KARMAZYN_PASSPHRASE")),
+        ("KARMAZYN_FS_MIRROR", on("KARMAZYN_FS_MIRROR")),
+    ] {
+        if weak {
+            out.push(k);
+        }
+    }
+    out
 }
 
 /// PID 1: sterownik sieci (moduły) i adres z `KARMAZYN_IP`. `None` = bez sieci.
