@@ -328,18 +328,66 @@ fn client_secrets_from_value(v: &Value) -> ClientSecrets {
     }
 }
 
-fn load_client_secrets(home: &Path) -> ClientSecrets {
-    let empty = ClientSecrets::default();
-    let Ok(raw) = std::fs::read(home.join("client.json")) else {
-        return empty;
+/// Zapieczętowany `client.json` (płyta): KAFX kluczem głównym, świat
+/// [`CLIENT_WORLD`]. Leży obok `master.key`, więc PSK nie jest jawny na dysku.
+pub const CLIENT_SEALED: &str = "client.kafx";
+const CLIENT_PLAIN: &str = "client.json";
+const CLIENT_WORLD: &str = "cynober-client";
+
+fn secrets_from_bytes(raw: &[u8]) -> ClientSecrets {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .map(|v| client_secrets_from_value(&v))
+        .unwrap_or_default()
+}
+
+/// `client.kafx` (gdy jest) albo jawny `client.json` (host, DBase). Brak
+/// pliku, zły JSON albo brak klucza = puste. Zapieczętowany plik, którego nie
+/// da się otworzyć, to błąd: cichy brak PSK obniżyłby uwierzytelnienie.
+fn load_client_secrets(home: &Path) -> Result<ClientSecrets> {
+    load_client_secrets_with(home, None)
+}
+
+fn load_client_secrets_with(home: &Path, master: Option<&[u8]>) -> Result<ClientSecrets> {
+    match std::fs::read(home.join(CLIENT_SEALED)) {
+        Ok(blob) => {
+            let plain = karmazyn_kafd::cipher::unwrap_kafx(&blob, Some(CLIENT_WORLD), master)
+                .map_err(|e| Error(format!("{CLIENT_SEALED}: {}", e.0)))?;
+            return Ok(secrets_from_bytes(&plain));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(std::fs::read(home.join(CLIENT_PLAIN))
+        .map(|raw| secrets_from_bytes(&raw))
+        .unwrap_or_default())
+}
+
+/// Płyta: jawny `client.json` → `client.kafx` (KAFX kluczem głównym), jawny
+/// plik usunięty. `Ok(false)` = nie było czego pieczętować. Wymaga dostępnego
+/// klucza głównego (na płycie: po odblokowaniu hasłem).
+pub fn seal_client_config(home: &Path) -> Result<bool> {
+    seal_client_config_with(home, None)
+}
+
+fn seal_client_config_with(home: &Path, master: Option<&[u8]>) -> Result<bool> {
+    let plain_path = home.join(CLIENT_PLAIN);
+    let raw = match std::fs::read(&plain_path) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
     };
-    let Ok(text) = std::str::from_utf8(&raw) else {
-        return empty;
-    };
-    let Ok(v) = serde_json::from_str::<Value>(text) else {
-        return empty;
-    };
-    client_secrets_from_value(&v)
+    let blob = karmazyn_kafd::cipher::wrap_kafx(&raw, CLIENT_WORLD, master).map_err(|e| Error(e.0))?;
+    let sealed = home.join(CLIENT_SEALED);
+    karmazyn_kafd::atomic_replace(&sealed, &blob).map_err(|e| Error(e.0))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::remove_file(&plain_path)?;
+    Ok(true)
 }
 
 fn nonempty(s: Option<&str>) -> Option<&str> {
@@ -722,7 +770,7 @@ impl Client {
         let env_psk = std::env::var("KARM_PSK").ok();
         let env_hss = std::env::var("KARM_HSS_PROFILE").ok();
         let env_pk = std::env::var("CYNOBER_SERVER_PK").ok();
-        let file = load_client_secrets(&data_home());
+        let file = load_client_secrets(&data_home())?;
         let psk = pick(env_psk.as_deref(), file.psk.as_deref())
             .unwrap_or("")
             .to_string();
@@ -1245,7 +1293,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cynober_secrets_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let missing = load_client_secrets(&dir);
+        let missing = load_client_secrets(&dir).unwrap();
         assert_eq!(missing, ClientSecrets::default());
         assert_eq!(pick(None, missing.psk.as_deref()).unwrap_or(""), "");
         assert!(hss::profile_from_name(pick(None, missing.hss_profile.as_deref()).unwrap_or("")).is_none());
@@ -1256,13 +1304,13 @@ mod tests {
             br#"{"active":"lokalny","profiles":{"lokalny":{"psk":"z-dysku"}}}"#,
         )
         .unwrap();
-        let s = load_client_secrets(&dir);
+        let s = load_client_secrets(&dir).unwrap();
         assert_eq!(s.psk.as_deref(), Some("z-dysku"));
         assert!(s.hss_profile.is_none());
 
         std::fs::write(dir.join("client.json"), b"{not json").unwrap();
         assert_eq!(
-            load_client_secrets(&dir),
+            load_client_secrets(&dir).unwrap(),
             ClientSecrets::default()
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1284,5 +1332,29 @@ mod tests {
         assert!(rd(&plain, false).unwrap_err().0.contains("jawna ramka"));
         assert_eq!(rd(&plain, true).unwrap()["type"], "hsl_link");
         assert_eq!(rd(&sealed, false).unwrap()["type"], "hsl_link");
+    }
+
+    /// Płyta: jawny client.json zapieczętowany kluczem głównym; PSK nie leży
+    /// już jawnie, odczyt idzie z koperty, zły klucz to błąd (nie cichy brak PSK).
+    #[test]
+    fn client_config_sealed_with_master_key() {
+        let dir = std::env::temp_dir().join(format!("cynober_sealed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = [9u8; 32];
+        assert!(!seal_client_config_with(&dir, Some(&m)).unwrap());
+        std::fs::write(
+            dir.join("client.json"),
+            br#"{"active":"lokalny","profiles":{"lokalny":{"psk":"tajny-psk"}}}"#,
+        )
+        .unwrap();
+        assert!(seal_client_config_with(&dir, Some(&m)).unwrap());
+        assert!(!dir.join("client.json").exists());
+        let blob = std::fs::read(dir.join(CLIENT_SEALED)).unwrap();
+        assert!(!blob.windows(9).any(|w| w == b"tajny-psk"));
+        let s = load_client_secrets_with(&dir, Some(&m)).unwrap();
+        assert_eq!(s.psk.as_deref(), Some("tajny-psk"));
+        assert!(load_client_secrets_with(&dir, Some(&[8u8; 32])).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
