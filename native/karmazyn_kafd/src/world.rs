@@ -177,18 +177,37 @@ pub fn vfs_unpack(r: &Reader) -> Result<(Docs, Map<String, Value>)> {
 pub struct World {
     pub meta: Map<String, Value>,
     pub docs: Vec<Doc>,
+    /// Postać na dysku (`None` dla świata nie z pliku).
+    pub stored: Option<crate::cipher::Stored>,
 }
 
 impl World {
-    /// Odczyt pliku świata: KAFX / KAFD / stary XOR.
+    /// Odczyt pliku świata w każdej postaci: KAFX / KAFD / stary XOR
+    /// (narzędzia, testy zgodności). Świat Store czyta [`World::read_with`].
     pub fn read(path: &std::path::Path, world: Option<&str>, master: Option<&[u8]>) -> Result<World> {
-        let r = Reader::from_path_with(path, world, master)?;
+        World::read_accept(path, world, master, crate::cipher::Accept::Any)
+    }
+
+    /// Odczyt z zasadą `crypt`: świat zapisywany szyfrowanie przyjmuje tylko
+    /// kopertę KAFX (jawny KAFD = podmiana, stary XOR tylko z
+    /// `KARMAZYN_KAFD_LEGACY_XOR=1`).
+    pub fn read_with(path: &std::path::Path, crypt: &crate::Crypt) -> Result<World> {
+        World::read_accept(path, crypt.world.as_deref(), crypt.master.as_deref(), crypt.accept())
+    }
+
+    fn read_accept(
+        path: &std::path::Path,
+        world: Option<&str>,
+        master: Option<&[u8]>,
+        accept: crate::cipher::Accept,
+    ) -> Result<World> {
+        let (r, stored) = Reader::open_stored_with(std::fs::read(path)?, world, master, accept)?;
         let (atoms, meta) = vfs_unpack(&r)?;
         let docs = atoms
             .iter()
             .filter_map(|(id, b)| decode_doc(id, b))
             .collect();
-        Ok(World { meta, docs })
+        Ok(World { meta, docs, stored: Some(stored) })
     }
 
     pub fn bubbles(&self) -> impl Iterator<Item = &Doc> {
@@ -450,7 +469,7 @@ mod store {
 
     /// Plik świata → Store (zastępuje zawartość). Zwraca (atomy, bąble).
     pub fn load_store(store: &Store, path: &std::path::Path, crypt: &crate::Crypt) -> Result<(usize, usize)> {
-        let w = World::read(path, crypt.world.as_deref(), crypt.master.as_deref())?;
+        let w = World::read_with(path, crypt)?;
         if w.meta.get("format").and_then(Value::as_str) != Some(STORE_META) {
             return err(format!("{}: to nie jest świat {STORE_META}", path.display()));
         }
@@ -580,7 +599,7 @@ mod store {
                 self.full = true;
                 return Ok(None);
             }
-            let mut w = World::read(&self.kafd, self.crypt.world.as_deref(), self.crypt.master.as_deref())?;
+            let mut w = World::read_with(&self.kafd, &self.crypt)?;
             if w.meta.get("format").and_then(Value::as_str) != Some(STORE_META) {
                 return err(format!("{}: to nie jest świat {STORE_META}", self.kafd.display()));
             }
@@ -622,7 +641,11 @@ mod store {
             // świat z obcymi id (zapis Pythona): dziennik nie może dopisywać
             // `a{n}` obok `cell_…`, więc pierwszy zapis jest pełny
             let on_disk: std::collections::HashSet<&str> = w.docs.iter().map(|d| d.id.as_str()).collect();
-            self.full = on_disk.len() != self.keys.len()
+            // migracja ze starego XOR: pierwszy zapis to pełna migawka w KAFX
+            let resealed = self.crypt.accept() == crate::cipher::Accept::Sealed
+                && w.stored != Some(crate::cipher::Stored::Kafx);
+            self.full = resealed
+                || on_disk.len() != self.keys.len()
                 || self.keys.keys().any(|k| !on_disk.contains(k.as_str()));
             Ok(Some(report))
         }
@@ -960,6 +983,99 @@ mod tests {
         let w = World::read(&path, Some("swiat"), Some(&[3u8; 32])).unwrap();
         assert_eq!(w.docs.len(), 1);
         assert!(w.docs[0].id.starts_with('a'));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ktoś bez klucza podmienia szyfrowany świat na jawny KAFD: odczyt
+    /// szyfrowanego Store odmawia, a jawny (debug) dalej działa.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn worldlog_refuses_plain_snapshot_in_encrypted_world() {
+        use karmazyn_substrate::Store;
+        let dir = tmpdir("downgrade_plain");
+        let path = dir.join("swiat.kafd");
+        let crypt = crate::Crypt::with_master(&[3u8; 32]);
+        let docs = vec![("a1".to_string(), encode_doc("var", "x", 55.0, Map::new(), b"podrzucone"))];
+        write_world(&path, &docs, Map::new(), &crate::Crypt::plain(), 1.0).unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(crate::MAGIC));
+
+        let err = WorldLog::new(&path, &crypt).load(&Store::new(true)).unwrap_err();
+        assert!(err.0.contains("jawny"), "{err:?}");
+        assert!(load_store(&Store::new(true), &path, &crypt).is_err());
+        // świat zapisywany jawnie (debug) czyta jawny plik jak dawniej
+        let ok = WorldLog::new(&path, &crate::Crypt::plain()).load(&Store::new(true)).unwrap();
+        assert_eq!(ok.unwrap().atoms, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Jawna ramka dopisana do dziennika szyfrowanego świata (tu: pusta,
+    /// czyli „usuń dokument”) to błąd odczytu, a dziennik zostaje nietknięty.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn worldlog_refuses_plain_journal_frame() {
+        use karmazyn_substrate::Store;
+        let dir = tmpdir("downgrade_journal");
+        let path = dir.join("swiat.kafd");
+        let crypt = crate::Crypt::with_master(&[3u8; 32]);
+        let s = Store::new(true);
+        let root = s.bubble_new("r", None);
+        s.set_root(root);
+        let a = s.atom_new("var", "x", 60.0);
+        s.bind(root, "x", a).unwrap();
+        let mut log = WorldLog::new(&path, &crypt);
+        log.save(&s).unwrap();
+        s.atom_set_guest(a, 0, Some(b"druga".to_vec()));
+        log.save(&s).unwrap();
+        drop(log);
+
+        // atakujący bez klucza: ramka bez KX1 o id istniejącego dokumentu
+        let victim = World::read(&path, Some("swiat"), Some(&[3u8; 32])).unwrap().docs[0].id.clone();
+        {
+            use std::io::Write;
+            // ramka zbudowana w osobnym, jawnym dzienniku i doklejona surowo
+            let forged = dir.join("forged.kafs");
+            let mut j = crate::Journal::open_with(&forged, false, &Map::new(), &crate::Crypt::plain()).unwrap();
+            j.append_atom(&crate::Atom::new(victim, Vec::new(), "application/octet-stream", 50.0, 100.0, crate::A_RAW))
+                .unwrap();
+            j.close(false).unwrap();
+            let frame = std::fs::read(&forged).unwrap()[8..].to_vec();
+            let mut f = std::fs::OpenOptions::new().append(true).open(journal_path(&path)).unwrap();
+            f.write_all(&frame).unwrap();
+        }
+        let before = std::fs::read(journal_path(&path)).unwrap();
+        let err = WorldLog::new(&path, &crypt).load(&Store::new(true)).unwrap_err();
+        assert!(err.0.contains("jawna ramka"), "{err:?}");
+        assert_eq!(std::fs::read(journal_path(&path)).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stary XOR: odmowa bez zgody; z `KARMAZYN_KAFD_LEGACY_XOR=1` wczytany,
+    /// a pierwszy zapis zamienia go na KAFX.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn worldlog_legacy_xor_needs_consent_and_is_resealed() {
+        use karmazyn_substrate::Store;
+        let dir = tmpdir("downgrade_xor");
+        let path = dir.join("swiat.kafd");
+        let crypt = crate::Crypt::with_master(&[3u8; 32]);
+        let docs = vec![("a1".to_string(), encode_doc("var", "x", 55.0, Map::new(), b"stary"))];
+        write_world(&path, &docs, Map::new(), &crate::Crypt::plain(), 1.0).unwrap();
+        let xor = crate::cipher::legacy_phi_xor(&std::fs::read(&path).unwrap());
+        std::fs::write(&path, xor).unwrap();
+
+        let err = WorldLog::new(&path, &crypt).load(&Store::new(true)).unwrap_err();
+        assert!(err.0.contains("KARMAZYN_KAFD_LEGACY_XOR"), "{err:?}");
+
+        // jedyny test, który ustawia tę zmienną
+        std::env::set_var("KARMAZYN_KAFD_LEGACY_XOR", "1");
+        let s = Store::new(true);
+        let mut log = WorldLog::new(&path, &crypt);
+        let loaded = log.load(&s);
+        std::env::remove_var("KARMAZYN_KAFD_LEGACY_XOR");
+        assert_eq!(loaded.unwrap().unwrap().atoms, 1);
+        assert!(log.save(&s).unwrap().compacted);
+        assert!(crate::cipher::is_kafx(&std::fs::read(&path).unwrap()));
+        assert_eq!(WorldLog::new(&path, &crypt).load(&Store::new(true)).unwrap().unwrap().atoms, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -336,11 +336,22 @@ impl Reader {
 
     /// Blob z dysku w dowolnej postaci (KAFD, KAFX, stary XOR).
     pub fn open_stored(data: Vec<u8>, world: Option<&str>, master: Option<&[u8]>) -> Result<Self> {
-        if data.starts_with(MAGIC) {
-            return Reader::parse(data);
+        Reader::open_stored_with(data, world, master, crate::cipher::Accept::Any).map(|(r, _)| r)
+    }
+
+    /// Jak [`Reader::open_stored`], z zasadą przyjęcia; zwraca też postać
+    /// na dysku (KAFX / jawny / stary XOR).
+    pub fn open_stored_with(
+        data: Vec<u8>,
+        world: Option<&str>,
+        master: Option<&[u8]>,
+        accept: crate::cipher::Accept,
+    ) -> Result<(Self, crate::cipher::Stored)> {
+        if data.starts_with(MAGIC) && accept == crate::cipher::Accept::Any {
+            return Ok((Reader::parse(data)?, crate::cipher::Stored::Plain));
         }
-        let (plain, _mode) = crate::cipher::open_stored_bytes(&data, world, master)?;
-        Reader::parse(plain)
+        let (plain, mode) = crate::cipher::open_stored_bytes_with(&data, world, master, accept)?;
+        Ok((Reader::parse(plain)?, mode))
     }
 
     pub fn parse_with(data: Vec<u8>, verify_cas: bool) -> Result<Self> {

@@ -11,6 +11,11 @@
 //! albo dowolny napis → SHA-256), plik `CYNOBER_MASTER_KEY_FILE` /
 //! `KARMAZYN_MASTER_KEY_FILE`, albo `{data_home}/master.key` (tworzony przy
 //! pierwszym zapisie). Stary XOR ze stałym seedem — tylko odczyt.
+//!
+//! Odczyt świata szyfrowanego ([`Accept::Sealed`], `Crypt::accept`) przyjmuje
+//! tylko KAFX: jawny KAFD na dysku to podmiana bez klucza, stary XOR wchodzi
+//! jednorazowo z `KARMAZYN_KAFD_LEGACY_XOR=1`. Narzędzia i testy zgodności
+//! czytają wszystko ([`Accept::Any`], `open_stored_bytes`, `Reader::from_path`).
 
 use crate::{err, Error, Result, KAFX_MAGIC, KX1_MAGIC, MAGIC};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -284,16 +289,61 @@ pub enum Stored {
     XorLegacy,
 }
 
+/// Co wolno przyjąć z dysku jako świat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accept {
+    /// Tylko koperta KAFX. Świat zapisywany szyfrowanie nie może wrócić
+    /// z dysku jako jawny KAFD (podmiana bez klucza). Stary XOR (stałe
+    /// ziarno, brak integralności) tylko z `KARMAZYN_KAFD_LEGACY_XOR=1`.
+    Sealed,
+    /// KAFX, jawny KAFD/KAFS i stary XOR: narzędzia, testy zgodności,
+    /// świat zapisywany jawnie (`KARMAZYN_KAFD_PLAIN`, `Crypt::plain`).
+    Any,
+}
+
+/// `KARMAZYN_KAFD_LEGACY_XOR=1|true|yes|on`: jednorazowe wczytanie świata
+/// w starym XOR do szyfrowanego Store (następny zapis to KAFX).
+pub fn legacy_xor_allowed() -> bool {
+    std::env::var("KARMAZYN_KAFD_LEGACY_XOR")
+        .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
 /// `open_stored_bytes`: KAFX → odszyfruj; KAFD/KAFS → bez zmian; stary XOR.
+/// Przyjmuje wszystko ([`Accept::Any`]); świat szyfrowany czyta
+/// [`open_stored_bytes_with`] z [`Accept::Sealed`].
 pub fn open_stored_bytes(data: &[u8], world: Option<&str>, master: Option<&[u8]>) -> Result<(Vec<u8>, Stored)> {
+    open_stored_bytes_with(data, world, master, Accept::Any)
+}
+
+/// Jak [`open_stored_bytes`], z zasadą, co wolno przyjąć.
+pub fn open_stored_bytes_with(
+    data: &[u8],
+    world: Option<&str>,
+    master: Option<&[u8]>,
+    accept: Accept,
+) -> Result<(Vec<u8>, Stored)> {
+    let sealed = accept == Accept::Sealed;
     if is_kafx(data) {
         return Ok((unwrap_kafx(data, world, master)?, Stored::Kafx));
     }
     if data.starts_with(MAGIC) || data.starts_with(KAFS_MAGIC) {
+        if sealed {
+            return err(
+                "świat szyfrowany, a plik jest jawny (KAFD bez koperty KAFX) — możliwa podmiana; \
+                 KARMAZYN_KAFD_PLAIN=1 tylko do debugowania",
+            );
+        }
         return Ok((data.to_vec(), Stored::Plain));
     }
     let xor = legacy_phi_xor(data);
     if xor.starts_with(MAGIC) || xor.starts_with(KAFS_MAGIC) {
+        if sealed && !legacy_xor_allowed() {
+            return err(
+                "świat w starym XOR (bez klucza i bez integralności) — odmowa; \
+                 jednorazowa migracja: KARMAZYN_KAFD_LEGACY_XOR=1",
+            );
+        }
         return Ok((xor, Stored::XorLegacy));
     }
     err("nierozpoznany blob (ani KAFX, ani KAFD/KAFS, ani stary XOR)")
@@ -355,6 +405,22 @@ mod tests {
         assert_eq!(unwrap_payload(&b, "w", b"atom.1", Some(M)).unwrap(), b"dane");
         assert!(unwrap_payload(&b, "w", b"atom.2", Some(M)).is_err());
         assert!(unwrap_payload(&b, "x", b"atom.1", Some(M)).is_err());
+    }
+
+    #[test]
+    fn sealed_accepts_only_kafx() {
+        let plain = b"KAFD jawny swiat ktory ma wiecej niz 32 bajty".to_vec();
+        let sealed = wrap_kafx(&plain, "w", Some(M)).unwrap();
+        let xor = legacy_phi_xor(&plain);
+        let open = |d: &[u8], a| open_stored_bytes_with(d, Some("w"), Some(M), a);
+        assert_eq!(open(&sealed, Accept::Sealed).unwrap(), (plain.clone(), Stored::Kafx));
+        assert!(open(&plain, Accept::Sealed).unwrap_err().0.contains("jawny"));
+        // KARMAZYN_KAFD_LEGACY_XOR ustawia tylko test w world.rs, na chwilę
+        if !legacy_xor_allowed() {
+            assert!(open(&xor, Accept::Sealed).is_err());
+        }
+        assert_eq!(open(&plain, Accept::Any).unwrap().1, Stored::Plain);
+        assert_eq!(open(&xor, Accept::Any).unwrap().1, Stored::XorLegacy);
     }
 
     #[test]
