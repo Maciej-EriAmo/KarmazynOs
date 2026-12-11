@@ -7,12 +7,24 @@ New-Item -ItemType Directory -Force -Path $Cache | Out-Null
 $vmlinuz = Join-Path $Cache "vmlinuz-virt-6.18.57"
 $kApk = Join-Path $Cache "linux-virt.apk"
 $bbApk = Join-Path $Cache "busybox-static.apk"
-$bbUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/busybox-static-1.37.0-r31.apk"
+$bbUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-static-1.37.0-r31.apk"
+# Wejścia budowy przypięte SHA-256 (podpis Alpine i datahash sprawdzone 2026-12-11
+# kluczami z minirootfs, którego sumę publikuje Alpine). Zła suma = stop, plik do
+# usunięcia ręcznie. linux-virt-6.18.57-r0 i busybox-static-1.37.0-r31 zniknęły już
+# z repozytorium v3.24: działa kopia w cache (%LOCALAPPDATA%\KarmazynOs).
+function Assert-Sha256([string]$path, [string]$sha, [string]$name) {
+    $h = (Get-FileHash $path -Algorithm SHA256).Hash
+    if ($h -ne $sha) {
+        Write-Host "Zła suma SHA-256 $name ($path): $h, oczekiwano $sha"
+        exit 2
+    }
+}
 if (-not (Test-Path $kApk) -or (Get-Item $kApk).Length -lt 1000000) {
   Write-Host "GET linux-virt"
-  curl.exe -fL --retry 2 -o $kApk "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/x86_64/linux-virt-6.18.57-r0.apk"
+  curl.exe -fL --retry 2 -o $kApk "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.57-r0.apk"
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
+Assert-Sha256 $kApk "414AA2572EF88164B1AF9905FA6DFBE863BF50F6130D895D57282DEA3E15F7B9" "linux-virt-6.18.57-r0"
 python -c @"
 import tarfile
 from pathlib import Path
@@ -26,6 +38,7 @@ if (-not (Test-Path $bbApk)) {
   curl.exe -fL --retry 2 -o $bbApk $bbUrl
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
+Assert-Sha256 $bbApk "B0D6CFC585D7FDD12DF359CC5D38D5E45894E9E9E78C4059EB41577D022EC734" "busybox-static-1.37.0-r31"
 
 $work = Join-Path $Repo "out\hsl-guest"
 $share = Join-Path $Repo "out\hsl-build"
@@ -58,12 +71,14 @@ print('e1000', len(data))
 "@
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $rootTar = Join-Path $Cache "alpine-minirootfs-3.24.2-x86_64.tar.gz"
-$rootUrl = "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz"
+$rootUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz"
 if (-not (Test-Path $rootTar) -or (Get-Item $rootTar).Length -lt 1000000) {
   Write-Host "GET minirootfs"
   curl.exe -fL --retry 2 -o $rootTar $rootUrl
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
+# klucze apk w tym rootfs weryfikują potem pakiety z build-init.sh
+Assert-Sha256 $rootTar "C5CA053CFE1D85C5B96DFF8B9BC57045F7F184A30FFB6B65776409CA90388677" "alpine-minirootfs-3.24.2"
 Copy-Item $rootTar (Join-Path $work "minirootfs.tar.gz")
 Copy-Item (Join-Path $Repo "boot\linux\outer-init.sh") (Join-Path $work "init")
 Copy-Item (Join-Path $Repo "boot\linux\udhcpc.sh") (Join-Path $work "udhcpc.sh")
