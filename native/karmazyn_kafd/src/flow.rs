@@ -689,7 +689,16 @@ pub fn atomic_replace(path: &Path, data: &[u8]) -> Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = dir.join(format!(".kafd_{name}.{}.part", std::process::id()));
     {
-        let mut f = File::create(&tmp)?;
+        // 0600 od utworzenia: plik tymczasowy klucza albo świata nie bywa
+        // choćby chwilę czytelny dla innych (umask 022)
+        let mut o = OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut f = o.open(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
     }

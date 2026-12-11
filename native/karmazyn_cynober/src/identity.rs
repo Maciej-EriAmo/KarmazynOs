@@ -176,10 +176,10 @@ pub fn load_or_create_identity() -> Result<NodeIdentity> {
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d)?;
             }
-            let tmp = path.with_extension("kafx.tmp");
-            std::fs::write(&tmp, wrap_kafx(&seed, IDENTITY_WORLD, &master)?)?;
-            restrict(&tmp);
-            std::fs::rename(&tmp, &path)?;
+            // tmp 0600 od utworzenia, fsync, rename (atomic_replace z KAFD)
+            karmazyn_kafd::atomic_replace(&path, &wrap_kafx(&seed, IDENTITY_WORLD, &master)?)
+                .map_err(|e| Error(e.0))?;
+            restrict(&path);
             Ok(NodeIdentity::from_seed(seed))
         }
         Err(e) => Err(e.into()),
