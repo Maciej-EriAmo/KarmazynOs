@@ -157,7 +157,7 @@ Wyższe warstwy (Cynober / KarminQL / Lua / analityka) *na* fundamencie — nie 
 
 # Prefix (bin/shell + include + lib):
 .\native\install_prefix.ps1
-# → dist\prefix\
+# → dist\prefix\ (lokalnie, poza git — .gitignore)
 ```
 
 | Element | Status |
