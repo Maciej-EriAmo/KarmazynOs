@@ -49,7 +49,7 @@ Z `native/karmazyn_shell` powstaje statyczny ELF `x86_64-unknown-linux-musl`. In
 
 `holo/holo_lsm.c` nie wchodzi na płytę. `holo/holoPhiHss.c` zostaje źródłem na jądro z łatą: `security_add_hooks()` w 6.18 jest `__init`, więc moduł po starcie nie rejestruje LSM.
 
-Na jądro virt z płyty wchodzi `holo/holo_hsl.c`. To osobny plik GPL-2.0, nieslinkowany z shellem. Buduje się nagłówkami `linux-virt-dev` tego samego wydania co `vmlinuz`. Vermagic: `6.18.57-0-virt`.
+Na jądro virt z płyty wchodzi `holo/holo_hsl.c`. To osobny plik GPL-2.0, nieslinkowany z shellem. Buduje się nagłówkami `linux-virt-dev` tego samego wydania co `vmlinuz`. Vermagic: `6.18.67-0-virt` (od 2026-12-11; wcześniej 6.18.57, usunięte z Alpine v3.24).
 
 Bez sesji Φ moduł odmawia `MAY_READ` i `MAY_WRITE` na inode z xattr `security.hss.lock`. Sesję w fazie 3 ustawi servitor HSS. Zapis `S` do `/dev/hss` jest tylko haczykiem tej bramki, nie HMAC.
 

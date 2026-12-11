@@ -1,9 +1,9 @@
-# Faza 2: osobna płyta. Jądro 6.18.57, moduł holo_hsl.ko, shell z fazy 1.
+# Faza 2: osobna płyta. Jądro 6.18.67, moduł holo_hsl.ko, shell z fazy 1.
 # Nie nadpisuje out/KarmazynOS.iso.
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot
 $Cache = Join-Path $env:LOCALAPPDATA "KarmazynOs"
-$vmlinuz = Join-Path $Cache "vmlinuz-virt-6.18.57"
+$vmlinuz = Join-Path $Cache "vmlinuz-virt-6.18.67"
 $built = Join-Path $Repo "out\hsl-build"
 $shell = Join-Path $Repo "native\karmazyn_shell\target\x86_64-unknown-linux-musl\release\karmazyn_shell"
 foreach ($p in @(

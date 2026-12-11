@@ -1,4 +1,4 @@
-# Faza 2: GRUB → Linux 6.18.57 → holo_hsl.ko → hsl-check → karmazyn_shell.
+# Faza 2: GRUB → Linux 6.18.67 → holo_hsl.ko → hsl-check → karmazyn_shell.
 # Exit 0 gdy serial ma HSL_LOADED, HSL_DENY, prompt k$, wynik (+ 1 2) i „pid 1 stays”.
 # Nie rusza out/KarmazynOS.iso ani boot/linux/qemu_serial.ps1.
 $ErrorActionPreference = "Stop"

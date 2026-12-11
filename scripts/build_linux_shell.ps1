@@ -75,8 +75,8 @@ if (-not (Test-Path $elf)) {
 
 # Wejścia budowy przypięte SHA-256 (podpis Alpine i datahash sprawdzone 2026-12-11
 # kluczami z minirootfs, którego sumę publikuje Alpine). Zła suma = stop, plik do
-# usunięcia ręcznie. linux-virt-6.18.57-r0 i busybox-static-1.37.0-r31 zniknęły już
-# z repozytorium v3.24: działa kopia w cache (%LOCALAPPDATA%\KarmazynOs).
+# usunięcia ręcznie. Alpine usuwa stare wydania z v3.24: nazwy w cache mają wersję
+# (%LOCALAPPDATA%\KarmazynOs), a podbicie = nowe pobranie, podpis, nowa suma.
 function Assert-Sha256([string]$path, [string]$sha, [string]$name) {
     $h = (Get-FileHash $path -Algorithm SHA256).Hash
     if ($h -ne $sha) {
@@ -86,15 +86,15 @@ function Assert-Sha256([string]$path, [string]$sha, [string]$name) {
 }
 
 # Jądro i moduły z jednego apk: moduł ładuje się tylko na swoim vermagic.
-$kApk = Join-Path $cache "linux-virt.apk"
+$kApk = Join-Path $cache "linux-virt-6.18.67-r0.apk"
 if (-not (Test-Path $kApk) -or (Get-Item $kApk).Length -lt 1000000) {
-    $u = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.57-r0.apk"
+    $u = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.67-r0.apk"
     Write-Host "GET $u"
     & curl.exe -fL --retry 2 -o $kApk $u
     if ($LASTEXITCODE -ne 0) { Write-Host "Nie pobrano linux-virt."; exit 2 }
 }
-Assert-Sha256 $kApk "414AA2572EF88164B1AF9905FA6DFBE863BF50F6130D895D57282DEA3E15F7B9" "linux-virt-6.18.57-r0"
-$vmlinuz = Join-Path $cache "vmlinuz-virt-6.18.57"
+Assert-Sha256 $kApk "4B03CEC8FCFACEAB1F1FCAE958E0D3B2502318554D2C44B990B012A834C9284F" "linux-virt-6.18.67-r0"
+$vmlinuz = Join-Path $cache "vmlinuz-virt-6.18.67"
 $mods = Join-Path $Repo "out\linux-modules"
 # virtio_blk (dysk), ext4 z zależnościami (świat KAFD jako plik) i virtio_net
 # z zależnościami (połączenie Cynober z Karmin_DB)
