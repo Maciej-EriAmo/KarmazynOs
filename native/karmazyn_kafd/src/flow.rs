@@ -269,11 +269,13 @@ impl<R: Read> FlowReader<R> {
             Err(e) => return Err(e.into()),
         }
         let size = u32::from_be_bytes(head[1..5].try_into().unwrap()) as usize;
-        let mut payload = vec![0u8; size];
-        match self.src.read_exact(&mut payload) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
-            Err(e) => return Err(e.into()),
+        // Długość pochodzi z pliku: nie rezerwujemy jej z góry (do 4 GiB, a w
+        // procesie 1 brak pamięci to panika jądra). Bufor rośnie tylko o to,
+        // co strumień naprawdę oddał; krótszy = urwany jak przy read_exact.
+        let mut payload = Vec::new();
+        (&mut self.src).take(size as u64).read_to_end(&mut payload)?;
+        if payload.len() < size {
+            return Ok(None);
         }
         if size < 4 {
             return Ok(None);
@@ -701,6 +703,26 @@ mod tests {
         d.extend(10f32.to_le_bytes());
         d.extend(90f32.to_le_bytes());
         d
+    }
+
+    /// Nagłówek ramki deklaruje ~4 GiB przy kilku bajtach danych: czytnik
+    /// zwraca koniec strumienia, nie rezerwuje deklarowanej długości.
+    #[test]
+    fn lying_frame_size_is_eof_not_allocation() {
+        let mut s = stream_header(0).to_vec();
+        s.push(FT_ATOM);
+        s.extend(u32::MAX.to_be_bytes());
+        s.extend(b"krotko");
+        let mut r = FlowReader::new(std::io::Cursor::new(s), false);
+        r.read_header().unwrap();
+        assert!(r.next_frame(true).unwrap().is_none());
+
+        // poprawna ramka przechodzi jak dawniej
+        let mut ok = stream_header(0).to_vec();
+        write_frame(&mut ok, FT_META, b"abc").unwrap();
+        let mut r = FlowReader::new(std::io::Cursor::new(ok), false);
+        r.read_header().unwrap();
+        assert_eq!(r.next_frame(true).unwrap(), Some((FT_META, b"abc".to_vec())));
     }
 
     #[test]

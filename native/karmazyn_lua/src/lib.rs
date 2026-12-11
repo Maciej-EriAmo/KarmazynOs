@@ -21,13 +21,16 @@ use std::time::Duration;
 use karmazyn_substrate::{
     state_for_t, AtomId, BubbleId, Store, T_HOT, T_INIT, T_MAX, T_TOMB, T_WARM,
 };
-use mlua::{ffi, Function, Lua, MultiValue, Result as LuaResult, Value};
+use mlua::{ffi, ChunkMode, Function, Lua, MultiValue, Result as LuaResult, Value};
 
 const HOST_API_VERSION: &str = "1.1.0";
 const GUEST_VERSION: &str = "Lua 5.4 (Karmazyn mlua)";
 /// Instruction budget for one chunk (`eval_line` / `run_tool`). As PID 1 an
 /// endless loop would hang the whole system, so the guest cuts it off.
 pub const DEFAULT_BUDGET: u64 = 200_000_000;
+/// Domyślny limit sterty gościa (64 MiB). Płyta w QEMU ma 256 MB RAM, a
+/// brak pamięci w procesie 1 to panika jądra.
+pub const DEFAULT_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 /// The hook fires every this many VM instructions.
 const HOOK_STEP: i32 = 10_000;
 /// Registry keys read by `budget_hook` (integers; limit 0 = no limit).
@@ -110,6 +113,7 @@ impl Evaluator {
         install_code_require(&lua, store, caller.clone()).expect("lua require");
         install_karmazyn(&lua, store.clone(), guest.clone(), prints.clone()).expect("karmazyn host");
         let arm_budget = install_budget(&lua, Some(DEFAULT_BUDGET)).expect("lua budget");
+        lua.set_memory_limit(DEFAULT_MEMORY_LIMIT).expect("lua memory limit");
         Self {
             env: Cell::new(env),
             lua,
@@ -133,6 +137,18 @@ impl Evaluator {
 
     pub fn budget(&self) -> Option<u64> {
         self.budget.get()
+    }
+
+    /// Limit pamięci sterty gościa w bajtach. `None` zdejmuje limit. Po
+    /// przekroczeniu alokacja w Lua kończy się błędem `not enough memory`
+    /// (do złapania przez `pcall`), zamiast wyczerpać RAM procesu 1.
+    pub fn set_memory_limit(&self, limit: Option<usize>) {
+        let _ = self.lua.set_memory_limit(limit.unwrap_or(0));
+    }
+
+    /// Bajty zajęte teraz przez stertę gościa.
+    pub fn used_memory(&self) -> usize {
+        self.lua.used_memory()
     }
 
     /// Re-bind the session root after a snapshot load. The mlua heap is not
@@ -196,6 +212,7 @@ impl Evaluator {
         let func = self
             .lua
             .load(source)
+            .set_mode(ChunkMode::Text)
             .set_name(name)
             .into_function()
             .map_err(|e| e.to_string())?;
@@ -288,7 +305,7 @@ impl Evaluator {
             return Ok(format!("blad: brak narzędzia {name}"));
         };
         let args: Vec<String> = parts.map(str::to_string).collect();
-        let func = match self.lua.load(src).set_name(name).into_function() {
+        let func = match self.lua.load(src).set_mode(ChunkMode::Text).set_name(name).into_function() {
             Ok(f) => f,
             Err(e) => return Ok(format!("blad: {e}")),
         };
@@ -323,7 +340,7 @@ impl Evaluator {
             return Ok(format!("blad: {dir}/{file} nie jest programem lua"));
         }
         let args: Vec<String> = parts.map(str::to_string).collect();
-        let func = match self.lua.load(&src).set_name(format!("{dir}/{file}")).into_function() {
+        let func = match self.lua.load(&src).set_mode(ChunkMode::Text).set_name(format!("{dir}/{file}")).into_function() {
             Ok(f) => f,
             Err(e) => return Ok(format!("blad: {e}")),
         };
@@ -352,6 +369,7 @@ impl Evaluator {
         let func = self
             .lua
             .load(src)
+            .set_mode(ChunkMode::Text)
             .set_name(label)
             .into_function()
             .map_err(|e| e.to_string())?;
@@ -449,6 +467,7 @@ impl Evaluator {
     pub fn check_syntax(&self, name: &str, src: &str) -> Result<(), String> {
         self.lua
             .load(src)
+            .set_mode(ChunkMode::Text)
             .set_name(format!("={name}"))
             .into_function()
             .map(|_| ())
@@ -471,7 +490,7 @@ impl Evaluator {
             return format!("blad: {e}");
         }
         let _caller = CallerPush::new(&self.caller, Some(self.env.get()));
-        match self.lua.load(line).set_name("=stdin").eval::<MultiValue>() {
+        match self.lua.load(line).set_mode(ChunkMode::Text).set_name("=stdin").eval::<MultiValue>() {
             Ok(values) => join_print_and_return(&self.prints.borrow(), &values),
             Err(e) => format!("blad: {e}"),
         }
@@ -612,6 +631,18 @@ if string then
   string.dump = nil
 end
 debug = nil
+-- Kod bajtowy Lua nie ma weryfikatora: spreparowany chunk binarny daje
+-- odczyt i zapis dowolnej pamięci procesu. `load` przyjmuje tylko tekst;
+-- żądany tryb jest pomijany, a `env` przekazany jawnie (także nil) zostaje.
+do
+  local raw_load = load
+  load = function(chunk, name, mode, ...)
+    if select('#', ...) > 0 then
+      return raw_load(chunk, name, "t", ...)
+    end
+    return raw_load(chunk, name, "t")
+  end
+end
 if package then
   package.loadlib = nil
   package.path = ""
@@ -655,7 +686,7 @@ fn install_searchers(
         let Some(src) = code::source_for(&store_code, bid, &name) else {
             return Ok(MultiValue::new());
         };
-        let func = lua.load(src).set_name(&name).into_function()?;
+        let func = lua.load(src).set_mode(ChunkMode::Text).set_name(&name).into_function()?;
         Ok(MultiValue::from_vec(vec![Value::Function(func)]))
     })?;
     let package: mlua::Table = lua.globals().get("package")?;
@@ -681,7 +712,7 @@ fn install_searchers(
             return Ok(MultiValue::new());
         }
         let text = fs::read_to_string(&path).map_err(mlua::Error::external)?;
-        let func = lua.load(&text).set_name(&name).into_function()?;
+        let func = lua.load(&text).set_mode(ChunkMode::Text).set_name(&name).into_function()?;
         Ok(MultiValue::from_vec(vec![Value::Function(func)]))
     })?;
     let searchers = lua.create_table()?;
@@ -713,7 +744,7 @@ fn install_code_require(
                         return Ok(v);
                     }
                 }
-                let func = lua.load(src).set_name(&name).into_function()?;
+                let func = lua.load(src).set_mode(ChunkMode::Text).set_name(&name).into_function()?;
                 // Strażnik na czas chunku: require tego samego modułu nie wchodzi w pętlę.
                 loaded.set(name.as_str(), Value::Boolean(true))?;
                 marks.set(name.as_str(), true)?;
@@ -2016,6 +2047,71 @@ mod tests {
         );
         assert_eq!(ev.eval_line(&store, "return string.dump"), "nil");
         assert_eq!(ev.eval_line(&store, "return debug"), "nil");
+    }
+
+    /// Nagłówek chunku binarnego Lua 5.4 z dowolną resztą: przed poprawką
+    /// `load` próbował go rozpakować („bad binary format”).
+    const BYTECODE: &str = "string.char(27) .. 'LuaT' .. string.rep('\\0', 40)";
+
+    #[test]
+    fn guest_load_is_text_only() {
+        let (store, ev) = guest();
+        for call in [
+            format!("load({BYTECODE})"),
+            format!("load({BYTECODE}, 'x', 'b')"),
+            format!("load({BYTECODE}, 'x', 'bt', {{}})"),
+        ] {
+            let out = ev.eval_line(&store, &format!("local f, e = {call} return f, e"));
+            assert!(out.starts_with("nil"), "{call}: {out}");
+            assert!(out.contains("binary chunk"), "{call}: {out}");
+            assert!(!out.contains("bad binary format"), "{call}: {out}");
+        }
+        // tekst działa jak dawniej, także z trybem 'b' i jawnym env
+        assert_eq!(ev.eval_line(&store, "return load('return 1 + 1')()"), "2");
+        assert_eq!(ev.eval_line(&store, "return load('return 3', 'x', 'b')()"), "3");
+        assert_eq!(ev.eval_line(&store, "return load('return v', 'x', 't', {v = 7})()"), "7");
+        // jawny env = nil zostaje nil (bez globali), jak w czystym `load`
+        assert_eq!(
+            ev.eval_line(&store, "local f = load('return print.x', 'x', 't', nil) return (pcall(f))"),
+            "false"
+        );
+    }
+
+    #[test]
+    fn host_side_loads_are_text_only() {
+        let (store, ev) = guest();
+        // linia shella zaczynająca się od ESC Lua nie jest kodem bajtowym
+        let out = ev.eval_line(&store, "\x1bLuaT\0\0\0\0");
+        assert!(out.contains("binary chunk"), "{out}");
+        // bąbel kodu (np. ze świata na dysku) z nagłówkiem kodu bajtowego
+        ev.code_write(&store, "zly", b"\x1bLuaT\0\0\0\0\0\0\0\0").unwrap();
+        let err = ev.run_servitor(&store, "zly").unwrap_err();
+        assert!(err.contains("binary chunk"), "{err}");
+        let out = ev.run_tool(&store, "zly").unwrap();
+        assert!(out.contains("binary chunk"), "{out}");
+    }
+
+    #[test]
+    fn memory_limit_stops_runaway_allocation() {
+        let (store, ev) = guest();
+        ev.set_budget(None);
+        ev.set_memory_limit(Some(8 * 1024 * 1024));
+        let hog = "local t = {} for i = 1, 1e7 do t[i] = string.rep('x', 100) .. i end return #t";
+        let out = ev.eval_line(&store, &format!("return pcall(function() {hog} end)"));
+        assert!(out.starts_with("false"), "{out}");
+        assert!(out.contains("memory"), "{out}");
+        // gość żyje dalej po zwolnieniu pamięci
+        assert_eq!(ev.eval_line(&store, "collectgarbage() return 40 + 2"), "42");
+        assert!(ev.used_memory() < 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn default_memory_limit_is_set() {
+        let (store, ev) = guest();
+        ev.set_budget(None);
+        let hog = "local t = {} for i = 1, 1e7 do t[i] = string.rep('x', 100) .. i end return #t";
+        let out = ev.eval_line(&store, &format!("return pcall(function() {hog} end)"));
+        assert!(out.starts_with("false"), "{out}");
     }
 
     #[test]
