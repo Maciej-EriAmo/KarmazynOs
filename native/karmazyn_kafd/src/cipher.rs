@@ -415,10 +415,8 @@ mod tests {
         let open = |d: &[u8], a| open_stored_bytes_with(d, Some("w"), Some(M), a);
         assert_eq!(open(&sealed, Accept::Sealed).unwrap(), (plain.clone(), Stored::Kafx));
         assert!(open(&plain, Accept::Sealed).unwrap_err().0.contains("jawny"));
-        // KARMAZYN_KAFD_LEGACY_XOR ustawia tylko test w world.rs, na chwilę
-        if !legacy_xor_allowed() {
-            assert!(open(&xor, Accept::Sealed).is_err());
-        }
+        // XOR w trybie Sealed zależy od KARMAZYN_KAFD_LEGACY_XOR, którą test
+        // w world.rs ustawia na chwilę równolegle: sprawdza to tamten test
         assert_eq!(open(&plain, Accept::Any).unwrap().1, Stored::Plain);
         assert_eq!(open(&xor, Accept::Any).unwrap().1, Stored::XorLegacy);
     }
