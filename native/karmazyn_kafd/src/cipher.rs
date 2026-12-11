@@ -123,6 +123,8 @@ impl KdfCost {
     /// Minimum OWASP dla Argon2id (19 MiB, 2 przebiegi): płyta ma 256 MB RAM
     /// i bywa emulowana (QEMU TCG). Parametry są w nagłówku pliku.
     pub const DEFAULT: KdfCost = KdfCost { m_kib: 19 * 1024, t: 2, p: 1 };
+    /// Górna granica pamięci przy odczycie z dysku (64 MiB, jak sterta Lua).
+    pub const MAX_M_KIB: u32 = 64 * 1024;
 }
 
 static UNLOCKED: std::sync::Mutex<Option<[u8; KEY_LEN]>> = std::sync::Mutex::new(None);
@@ -192,8 +194,9 @@ pub fn unwrap_master(blob: &[u8], passphrase: &[u8]) -> Result<[u8; KEY_LEN]> {
     }
     let u32be = |o: usize| u32::from_be_bytes(blob[o..o + 4].try_into().unwrap());
     let cost = KdfCost { m_kib: u32be(6), t: u32be(10), p: u32be(14) };
-    // plik z dysku nie może kazać zjeść całej pamięci procesu 1
-    if cost.m_kib > 1024 * 1024 || cost.t > 64 || cost.p > 16 {
+    // plik z dysku nie może kazać zjeść pamięci procesu 1: płyta ma 256 MB,
+    // a nieudana alokacja w PID 1 to panika jądra zamiast błędu
+    if cost.m_kib > KdfCost::MAX_M_KIB || cost.t > 16 || cost.p > 4 {
         return err("master.key: koszt KDF poza zakresem");
     }
     let salt = &blob[18..18 + KWK_SALT_LEN];
@@ -616,6 +619,9 @@ mod tests {
     fn kwk_refuses_absurd_cost_from_disk() {
         let mut blob = wrap_master(&[1u8; KEY_LEN], b"x", CHEAP).unwrap();
         blob[6..10].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(unwrap_master(&blob, b"x").unwrap_err().0.contains("poza zakresem"));
+        // 1 GiB: więcej niż RAM płyty — odmowa przed alokacją
+        blob[6..10].copy_from_slice(&(1024u32 * 1024).to_be_bytes());
         assert!(unwrap_master(&blob, b"x").unwrap_err().0.contains("poza zakresem"));
         let blob = wrap_master(&[1u8; KEY_LEN], b"x", KdfCost::DEFAULT).unwrap();
         assert_eq!(unwrap_master(&blob, b"x").unwrap(), [1u8; KEY_LEN]);
