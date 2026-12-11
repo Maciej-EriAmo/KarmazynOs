@@ -29,6 +29,61 @@ pub fn is_terminal() -> bool {
     !ttys().is_empty() || std::io::stdout().is_terminal()
 }
 
+/// Linia z klawiatury bez echa (hasło). `None`: brak terminala albo EOF.
+/// Echo wyłączone na wszystkich terminalach konsoli naraz; `ECHONL` zostawia
+/// sam znak nowej linii. Linia bez echa nie jest kopiowana na drugi terminal
+/// (`copy_in` patrzy na `ECHO`).
+#[cfg(target_os = "linux")]
+pub fn read_secret(prompt: &str) -> Option<String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let fds: Vec<i32> = if !ttys().is_empty() {
+        ttys().to_vec()
+    } else if std::io::stdin().is_terminal() {
+        vec![0]
+    } else {
+        return None;
+    };
+    let mut saved = Vec::new();
+    for fd in fds {
+        // SAFETY: termios wypełnia tcgetattr; fd to terminal konsoli.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(fd, &mut t) != 0 {
+                continue;
+            }
+            let old = t;
+            t.c_lflag &= !libc::ECHO;
+            t.c_lflag |= libc::ECHONL | libc::ICANON;
+            if libc::tcsetattr(fd, libc::TCSANOW, &t) == 0 {
+                saved.push((fd, old));
+            }
+        }
+    }
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let got = std::io::stdin().lock().read_line(&mut line);
+    for (fd, t) in &saved {
+        // SAFETY: przywraca ustawienia odczytane wyżej.
+        unsafe {
+            libc::tcsetattr(*fd, libc::TCSANOW, t);
+        }
+    }
+    match got {
+        Ok(n) if n > 0 => {
+            let s = line.trim_end_matches(['\r', '\n']).to_string();
+            line.clear();
+            Some(s)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn read_secret(_prompt: &str) -> Option<String> {
+    None
+}
+
 /// Ścieżki terminali dla wartości `KARMAZYN_CONSOLE`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn devices(mode: &str) -> &'static [&'static str] {
@@ -313,13 +368,16 @@ fn copy_out(from: i32, to: &[i32]) {
     }
 }
 
-/// Tryb liniowy (ICANON): terminal sam robi echo i oddaje całą linię.
+/// Tryb liniowy z echem (ICANON + ECHO): terminal sam pokazał i oddał całą
+/// linię. Bez echa (hasło) linii nie widać nigdzie, więc nie idzie dalej.
 #[cfg(target_os = "linux")]
 fn is_canonical(fd: i32) -> bool {
     // SAFETY: termios wypełnia tcgetattr.
     unsafe {
         let mut t: libc::termios = std::mem::zeroed();
-        libc::tcgetattr(fd, &mut t) == 0 && t.c_lflag & libc::ICANON != 0
+        libc::tcgetattr(fd, &mut t) == 0
+            && t.c_lflag & libc::ICANON != 0
+            && t.c_lflag & libc::ECHO != 0
     }
 }
 

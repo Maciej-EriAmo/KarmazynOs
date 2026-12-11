@@ -87,52 +87,13 @@ impl std::fmt::Debug for NodeIdentity {
 
 // ── master.key i KAFX (`karmazyn_cipher.py`) ─────────────────────────────
 
-/// `_parse_key_material`: 64 hex → bajty; 32 znaki ASCII → surowo; inaczej SHA-256.
-fn parse_key_material(raw: &str) -> [u8; 32] {
-    let s = raw.trim();
-    if s.len() == 64 {
-        if let Ok(b) = unhex(s) {
-            if let Ok(k) = <[u8; 32]>::try_from(b.as_slice()) {
-                return k;
-            }
-        }
-    }
-    if s.len() == 32 && s.is_ascii() {
-        let mut k = [0u8; 32];
-        k.copy_from_slice(s.as_bytes());
-        return k;
-    }
-    sha256(&[s.as_bytes()])
-}
-
-fn master_key_path() -> PathBuf {
-    env_nonempty("CYNOBER_MASTER_KEY_FILE")
-        .or_else(|| env_nonempty("KARMAZYN_MASTER_KEY_FILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| data_home().join("master.key"))
-}
-
-/// `resolve_master_key(create=True)`.
+/// `resolve_master_key(create=True)` — ten sam klucz co światy KAFD
+/// (zmienna środowiska, plik, a na płycie koperta KWK1 odblokowana hasłem).
 fn master_key() -> Result<[u8; 32]> {
-    if let Some(env) = env_nonempty("CYNOBER_MASTER_KEY").or_else(|| env_nonempty("KARMAZYN_MASTER_KEY")) {
-        return Ok(parse_key_material(&env));
-    }
-    let path = master_key_path();
-    if let Ok(data) = std::fs::read(&path) {
-        if data.len() >= 32 {
-            let mut k = [0u8; 32];
-            k.copy_from_slice(&data[..32]);
-            return Ok(k);
-        }
-        return Ok(sha256(&[&data]));
-    }
-    let key: [u8; 32] = random()?;
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(&path, key)?;
-    restrict(&path);
-    Ok(key)
+    let k = karmazyn_kafd::cipher::resolve_master_key(true).map_err(|e| Error(e.0))?;
+    k.as_slice()
+        .try_into()
+        .map_err(|_| Error("master.key: zła długość klucza".into()))
 }
 
 #[cfg(unix)]

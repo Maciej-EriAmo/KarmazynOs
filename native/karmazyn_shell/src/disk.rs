@@ -146,13 +146,24 @@ impl Storage {
     /// Błąd blokuje zapis.
     pub fn load(&self, store: &Store) -> Result<Option<(usize, usize)>, String> {
         match self.log().load(store) {
-            Ok(None) => Ok(None),
-            Ok(Some(r)) => Ok(Some((r.atoms, r.bubbles))),
+            Ok(None) => {
+                self.writable.set(true);
+                Ok(None)
+            }
+            Ok(Some(r)) => {
+                self.writable.set(true);
+                Ok(Some((r.atoms, r.bubbles)))
+            }
             Err(e) => {
                 self.writable.set(false);
                 Err(format!("{}: {e} — zapis wstrzymany", self.world.display()))
             }
         }
+    }
+
+    /// Wstrzymuje zapis (np. klucz nieodblokowany): plik zostaje nietknięty.
+    pub fn hold(&self) {
+        self.writable.set(false);
     }
 
     fn guard(&self) -> Result<(), String> {
