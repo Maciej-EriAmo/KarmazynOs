@@ -39,12 +39,11 @@ if command -v ping >/dev/null 2>&1; then
   ping -c 1 -W 3 10.0.2.2
   echo "HSL_PING $?"
 fi
+# rootfs tylko z hosta (build_hsl_module.ps1 sprawdza SHA-256): wget busyboxa
+# nie weryfikuje certyfikatów, a z rootfs pochodzą klucze apk
 if [ -f /minirootfs.tar.gz ]; then
   cp /minirootfs.tar.gz /new/root.tar.gz
   echo HSL_ROOT_LOCAL
-else
-  wget -O /new/root.tar.gz "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/alpine-minirootfs-3.24.2-x86_64.tar.gz"
-  echo "HSL_WGET $?"
 fi
 if [ ! -s /new/root.tar.gz ]; then
   echo HSL_NO_ROOT

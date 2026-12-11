@@ -2,8 +2,8 @@
 echo HSL_CHROOT_OK
 export PATH=/usr/bin:/bin:/sbin:/usr/sbin
 printf '%s\n' \
-  "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main" \
-  "https://dl-cdn.alpinelinux.org/alpine/latest-stable/community" \
+  "https://dl-cdn.alpinelinux.org/alpine/v3.24/main" \
+  "https://dl-cdn.alpinelinux.org/alpine/v3.24/community" \
   > /etc/apk/repositories
 apk_ok=1
 i=1
