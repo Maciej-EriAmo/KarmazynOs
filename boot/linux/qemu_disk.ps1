@@ -148,7 +148,11 @@ $seeds = @(Get-ChildItem (Join-Path $Repo "lua_bin\*.lua")).Count
 # ziarno + trwaly, hello, powitanie, mat, suma, razy, kursor, po_sync, licznik
 # (bez stempla czasu i wpisów dziennika: tych przybywa z każdym rozruchem)
 $atoms = $seeds + 9
-$one = Invoke-Boot @("disk", "atom trwaly hej 80", $prog, $tool, $lib, $suma, $link, $nano,
+# master.key pod hasłem (KWK1): hasło idzie z klawiatury (serial), nie z linii
+# jądra — obraz płyty nie może go zawierać. Nowy dysk: hasło dwa razy.
+$haslo = "karmazyn-test-haslo"
+$one = Invoke-Boot @(@{ after = 'nowe hasło klucza: '; send = "$haslo`n" },
+    @{ after = 'powtórz hasło: '; send = "$haslo`n" }, "disk", "atom trwaly hej 80", $prog, $tool, $lib, $suma, $link, $nano,
     "edit kursor", @{ after = 'L1:1'; send = "return a" }, @{ after = 'L1:9'; send = $keys },
     "lua return karmazyn.code.read('kursor')", $svc, "servitor up licznik", "tick 2", "sync",
     "lua karmazyn.fs.write('dev','po_sync','txt','autosync ok')", "disk") 45471
@@ -159,12 +163,18 @@ if ($one -notmatch 'aid=(\d+) state=') {
     exit 1
 }
 $aid = $Matches[1]
-$two = Invoke-Boot @("info $aid", "assert has $aid", "lua return load(karmazyn.code.read('hello'))()('swiat')",
+$two = Invoke-Boot @(@{ after = 'hasło klucza: '; send = "$haslo`n" }, "info $aid", "assert has $aid", "lua return load(karmazyn.code.read('hello'))()('swiat')",
     "tool powitanie Karmazyn", "tool suma 40 2", "tool razy 6 9", "lua return karmazyn.code.read('razy')",
     "tool kursor Hej", "lua return karmazyn.fs.read('dev','po_sync')", "servitor",
     @{ wait = 7; send = "lua return 'kroki='..tostring(k)" }, "dziennik 400", "disk") 45472
 Write-Host "--- rozruch 2 ---"
 Write-Host (Tail $two)
+# złe hasło 3 razy: świat zamknięty, zapis wstrzymany; `odblokuj` z dobrym otwiera
+$three = Invoke-Boot @(@{ after = 'hasło klucza: '; send = "zle-haslo-1`n" },
+    @{ after = 'hasło klucza: '; send = "zle-haslo-2`n" }, @{ after = 'hasło klucza: '; send = "zle-haslo-3`n" },
+    "disk", "odblokuj", @{ after = 'hasło klucza: '; send = "$haslo`n" }, "info $aid", "disk") 45473
+Write-Host "--- rozruch 3 ---"
+Write-Host (Tail $three)
 
 $raw = $null
 foreach ($try in 1..20) {
@@ -183,7 +193,7 @@ $checks = [ordered]@{
     'dziennik ext4'        = ($one -match 'EXT4-fs \(vda\): mounted filesystem .* r/w with ordered data mode') -and
                              ($two -match 'EXT4-fs \(vda\): mounted filesystem .* r/w with ordered data mode') -and
                              ($two -notmatch 'mounting unchecked fs') -and ($two -notmatch 'EXT4-fs error')
-    'pusty dysk → ext4'    = $one -match 'disk — /dev/vda ext4 → /data, sformatowano, nowy świat /data/cynober/worlds/karmazyn\.kafd, autosync'
+    'pusty dysk → ext4'    = $one -match 'disk — /dev/vda ext4 → /data, sformatowano, nowy klucz pod hasłem /data/cynober/master\.key, nowy świat /data/cynober/worlds/karmazyn\.kafd, autosync'
     'sync'                 = $one -match 'sync /data/cynober/worlds/karmazyn\.kafd dokumenty=\d+'
     'nano bąbel razy'      = $one -match 'Zapisano razy \(3 linii\)'
     # echo terminala może wstawić pustą linię przed pierwszym "> "
@@ -191,7 +201,7 @@ $checks = [ordered]@{
     'edit zamknięty'       = $one -match 'edit: zamknięto kursor'
     'edit rysuje przyrost' = $one -match '\x1b\[1;1Hreturn a\x1b\[K\x1b\[23;1H\x1b\[7m[^\x1b]*L1:9'
     'edit treść'           =$one -match "local a = \.\.\.\r?\nreturn a\.\.' kursor'"
-    'restore'              = ($two -match "disk — /dev/vda ext4 → /data, świat /data/cynober/worlds/karmazyn\.kafd atoms=(\d+)") -and ([int]$Matches[1] -gt $atoms)
+    'restore'              = ($two -match "disk — /dev/vda ext4 → /data, klucz odblokowany, świat /data/cynober/worlds/karmazyn\.kafd atoms=(\d+)") -and ([int]$Matches[1] -gt $atoms)
     'atom'                 = ($two -match 's=trwaly e=hej') -and ($two -match 'assert ok')
     'program bąbla'        = $two -match '(?m)^hej swiat'
     'tool po etykiecie'    = $two -match '(?m)^witaj Karmazyn'
@@ -217,6 +227,14 @@ $checks = [ordered]@{
     'ext na dysku'         = $raw.Length -gt 1081 -and $raw[1080] -eq 0x53 -and $raw[1081] -eq 0xEF
     'KAFX na dysku'        = $rawText.Contains('KAFX')
     'bez jawnej treści'    = -not $rawText.Contains("return function(n)") -and -not $rawText.Contains("autosync ok")
+    # klucz główny tylko w kopercie KWK1; hasło nie trafia na ekran (brak echa)
+    'klucz KWK1 na dysku'  = $rawText.Contains('KWK1')
+    'hasło bez echa'       = -not ($one + $two + $three).Contains($haslo)
+    'złe hasło zamyka'     = ($three -match 'złe hasło \(zostało prób: 2\)') -and
+                             ($three -match 'złe hasło — świat zamknięty') -and ($three -match 'ZAPIS WSTRZYMANY')
+    'odblokuj otwiera'     = ($three -match 'odblokuj: klucz odblokowany') -and
+                             ($three -match 'odblokuj: świat /data/cynober/worlds/karmazyn\.kafd atoms=') -and
+                             ($three -match 's=trwaly e=hej')
 }
 $checks.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object { Write-Host "BRAK: $($_.Key)" }
 $pass = -not ($checks.Values -contains $false)

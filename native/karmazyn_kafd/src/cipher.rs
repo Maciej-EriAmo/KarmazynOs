@@ -93,14 +93,193 @@ fn master_key_path() -> PathBuf {
     }
 }
 
+// ── klucz główny pod hasłem (KWK1) ───────────────────────────────────────
+//
+// ```text
+// KWK1: "KWK1" | ver=1 | kdf=1 (Argon2id) | m_kib u32 | t u32 | p u32
+//       | sól 16 | nonce 12 | AES-256-GCM(klucz główny 32 B), AAD = nagłówek
+// ```
+//
+// Na płycie `master.key` leży na tym samym dysku co światy, więc goły klucz
+// nie chroni niczego przed kimś, kto ma dysk. W trybie hasła (`require_passphrase`)
+// plik jest kopertą KWK1, a klucz jest tylko w pamięci procesu po odblokowaniu.
+// Host (DBase, Python) dalej używa gołego `master.key`.
+
+pub const KWK_MAGIC: &[u8; 4] = b"KWK1";
+const KWK_VERSION: u8 = 1;
+const KWK_KDF_ARGON2ID: u8 = 1;
+const KWK_SALT_LEN: usize = 16;
+const KWK_HEADER_LEN: usize = 4 + 2 + 12 + KWK_SALT_LEN + NONCE_LEN;
+
+/// Koszt Argon2id: pamięć (KiB), przebiegi, wątki.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KdfCost {
+    pub m_kib: u32,
+    pub t: u32,
+    pub p: u32,
+}
+
+impl KdfCost {
+    /// Minimum OWASP dla Argon2id (19 MiB, 2 przebiegi): płyta ma 256 MB RAM
+    /// i bywa emulowana (QEMU TCG). Parametry są w nagłówku pliku.
+    pub const DEFAULT: KdfCost = KdfCost { m_kib: 19 * 1024, t: 2, p: 1 };
+}
+
+static UNLOCKED: std::sync::Mutex<Option<[u8; KEY_LEN]>> = std::sync::Mutex::new(None);
+static REQUIRE_PASSPHRASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tryb hasła (płyta): goły klucz nigdy nie trafia na dysk, a koperta KWK1
+/// bez odblokowania to błąd.
+pub fn require_passphrase(on: bool) {
+    REQUIRE_PASSPHRASE.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn passphrase_required() -> bool {
+    REQUIRE_PASSPHRASE.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Klucz odblokowany hasłem, do końca procesu.
+pub fn set_unlocked_master(key: [u8; KEY_LEN]) {
+    *UNLOCKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+}
+
+fn unlocked_master() -> Option<[u8; KEY_LEN]> {
+    *UNLOCKED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn is_wrapped_key(data: &[u8]) -> bool {
+    data.starts_with(KWK_MAGIC)
+}
+
+fn kwk_key(passphrase: &[u8], salt: &[u8], cost: KdfCost) -> Result<[u8; KEY_LEN]> {
+    let params = argon2::Params::new(cost.m_kib, cost.t, cost.p, Some(KEY_LEN))
+        .map_err(|e| Error(format!("Argon2: parametry: {e}")))?;
+    let a2 = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let mut out = [0u8; KEY_LEN];
+    a2.hash_password_into(passphrase, salt, &mut out)
+        .map_err(|e| Error(format!("Argon2: {e}")))?;
+    Ok(out)
+}
+
+/// Koperta KWK1 klucza głównego pod hasłem.
+pub fn wrap_master(master: &[u8; KEY_LEN], passphrase: &[u8], cost: KdfCost) -> Result<Vec<u8>> {
+    if passphrase.is_empty() {
+        return err("puste hasło");
+    }
+    let mut salt = [0u8; KWK_SALT_LEN];
+    getrandom::getrandom(&mut salt).map_err(|e| Error(format!("losowość: {e}")))?;
+    let nonce = random_nonce()?;
+    let mut out = KWK_MAGIC.to_vec();
+    out.extend([KWK_VERSION, KWK_KDF_ARGON2ID]);
+    out.extend(cost.m_kib.to_be_bytes());
+    out.extend(cost.t.to_be_bytes());
+    out.extend(cost.p.to_be_bytes());
+    out.extend(salt);
+    out.extend(nonce);
+    let key = kwk_key(passphrase, &salt, cost)?;
+    let ct = seal(&key, &nonce, master, &out)?;
+    out.extend(ct);
+    Ok(out)
+}
+
+/// Odpakowanie KWK1. Złe hasło i uszkodzony plik dają ten sam błąd.
+pub fn unwrap_master(blob: &[u8], passphrase: &[u8]) -> Result<[u8; KEY_LEN]> {
+    if !is_wrapped_key(blob) || blob.len() != KWK_HEADER_LEN + KEY_LEN + 16 {
+        return err("master.key: to nie jest koperta KWK1");
+    }
+    if blob[4] != KWK_VERSION || blob[5] != KWK_KDF_ARGON2ID {
+        return err(format!("master.key: nieznana wersja/KDF {}/{}", blob[4], blob[5]));
+    }
+    let u32be = |o: usize| u32::from_be_bytes(blob[o..o + 4].try_into().unwrap());
+    let cost = KdfCost { m_kib: u32be(6), t: u32be(10), p: u32be(14) };
+    // plik z dysku nie może kazać zjeść całej pamięci procesu 1
+    if cost.m_kib > 1024 * 1024 || cost.t > 64 || cost.p > 16 {
+        return err("master.key: koszt KDF poza zakresem");
+    }
+    let salt = &blob[18..18 + KWK_SALT_LEN];
+    let nonce = &blob[18 + KWK_SALT_LEN..KWK_HEADER_LEN];
+    let key = kwk_key(passphrase, salt, cost)?;
+    let plain = Aes256Gcm::new((&key).into())
+        .decrypt(Nonce::from_slice(nonce), Payload { msg: &blob[KWK_HEADER_LEN..], aad: &blob[..KWK_HEADER_LEN] })
+        .map_err(|_| Error("master.key: złe hasło albo uszkodzony plik".into()))?;
+    plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error("master.key: zła długość klucza".into()))
+}
+
+/// Stan pliku klucza na dysku (dla shella przy starcie).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFile {
+    Missing,
+    /// Goły klucz (host albo starsza płyta).
+    Raw,
+    Wrapped(Vec<u8>),
+}
+
+pub fn key_file_state() -> Result<KeyFile> {
+    let path = master_key_path();
+    match std::fs::read(&path) {
+        Ok(d) if is_wrapped_key(&d) => Ok(KeyFile::Wrapped(d)),
+        Ok(_) => Ok(KeyFile::Raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(KeyFile::Missing),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Goły klucz z pliku (do zapakowania przy migracji).
+pub fn read_raw_master() -> Result<[u8; KEY_LEN]> {
+    let data = std::fs::read(master_key_path())?;
+    if is_wrapped_key(&data) {
+        return err("master.key już jest pod hasłem");
+    }
+    let k = if data.len() >= KEY_LEN { data[..KEY_LEN].to_vec() } else { Sha256::digest(&data).to_vec() };
+    Ok(k.as_slice().try_into().expect("32 B"))
+}
+
+/// Zapisuje kopertę KWK1 jako `master.key` (tmp + fsync + rename) i
+/// odblokowuje klucz w procesie.
+pub fn store_wrapped_master(master: [u8; KEY_LEN], passphrase: &[u8], cost: KdfCost) -> Result<PathBuf> {
+    let path = master_key_path();
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    crate::atomic_replace(&path, &wrap_master(&master, passphrase, cost)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    set_unlocked_master(master);
+    Ok(path)
+}
+
+/// Nowy losowy klucz główny.
+pub fn new_master() -> Result<[u8; KEY_LEN]> {
+    let mut k = [0u8; KEY_LEN];
+    getrandom::getrandom(&mut k).map_err(|e| Error(format!("losowość: {e}")))?;
+    Ok(k)
+}
+
 /// `resolve_master_key`: zmienna środowiska, plik, albo nowy losowy klucz w pliku.
+/// Koperta KWK1 wymaga wcześniejszego odblokowania; w trybie hasła brak
+/// pliku to błąd (goły klucz nie powstaje).
 pub fn resolve_master_key(create: bool) -> Result<Vec<u8>> {
     if let Some(raw) = env_nonempty(&["CYNOBER_MASTER_KEY", "KARMAZYN_MASTER_KEY"]) {
         return Ok(parse_key_material(&raw));
     }
+    if let Some(k) = unlocked_master() {
+        return Ok(k.to_vec());
+    }
     let path = master_key_path();
     if path.is_file() {
         let data = std::fs::read(&path)?;
+        if is_wrapped_key(&data) {
+            return err(format!("{}: klucz pod hasłem, nieodblokowany (`odblokuj`)", path.display()));
+        }
+        if passphrase_required() {
+            return err(format!("{}: goły klucz w trybie hasła", path.display()));
+        }
         return Ok(if data.len() >= KEY_LEN {
             data[..KEY_LEN].to_vec()
         } else {
@@ -109,6 +288,9 @@ pub fn resolve_master_key(create: bool) -> Result<Vec<u8>> {
     }
     if !create {
         return err(format!("brak master key ({})", path.display()));
+    }
+    if passphrase_required() {
+        return err(format!("brak master key ({}) — klucz tworzy shell z hasłem", path.display()));
     }
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
@@ -405,6 +587,38 @@ mod tests {
         assert_eq!(unwrap_payload(&b, "w", b"atom.1", Some(M)).unwrap(), b"dane");
         assert!(unwrap_payload(&b, "w", b"atom.2", Some(M)).is_err());
         assert!(unwrap_payload(&b, "x", b"atom.1", Some(M)).is_err());
+    }
+
+    const CHEAP: KdfCost = KdfCost { m_kib: 64, t: 1, p: 1 };
+
+    #[test]
+    fn kwk_roundtrip_wrong_passphrase_and_tamper() {
+        let master = [0x42u8; KEY_LEN];
+        let blob = wrap_master(&master, b"haslo", CHEAP).unwrap();
+        assert!(is_wrapped_key(&blob));
+        assert!(!blob.windows(KEY_LEN).any(|w| w == master), "klucz nie leży jawnie w kopercie");
+        assert_eq!(unwrap_master(&blob, b"haslo").unwrap(), master);
+        assert!(unwrap_master(&blob, b"zle").unwrap_err().0.contains("złe hasło"));
+        // ta sama treść, inna sól i nonce
+        assert_ne!(wrap_master(&master, b"haslo", CHEAP).unwrap(), blob);
+        // koszt w nagłówku jest w AAD: zmiana (m_kib 64 → 65) psuje odczyt
+        let mut t = blob.clone();
+        t[9] += 1;
+        assert!(unwrap_master(&t, b"haslo").is_err());
+        let mut c = blob.clone();
+        let n = c.len();
+        c[n - 1] ^= 1;
+        assert!(unwrap_master(&c, b"haslo").is_err());
+        assert!(wrap_master(&master, b"", CHEAP).is_err());
+    }
+
+    #[test]
+    fn kwk_refuses_absurd_cost_from_disk() {
+        let mut blob = wrap_master(&[1u8; KEY_LEN], b"x", CHEAP).unwrap();
+        blob[6..10].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(unwrap_master(&blob, b"x").unwrap_err().0.contains("poza zakresem"));
+        let blob = wrap_master(&[1u8; KEY_LEN], b"x", KdfCost::DEFAULT).unwrap();
+        assert_eq!(unwrap_master(&blob, b"x").unwrap(), [1u8; KEY_LEN]);
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod disk;
 mod dziennik;
 mod editor;
 mod ext2;
+mod klucz;
 mod kompilator;
 mod net;
 mod servitor;
@@ -388,6 +389,8 @@ fn dispatch(app: &App, line: &str) -> Outcome {
         disk_sync(app)
     } else if head.eq_ignore_ascii_case("disk") {
         disk_status(app, &parts)
+    } else if head.eq_ignore_ascii_case("odblokuj") {
+        odblokuj(app)
     } else if head.eq_ignore_ascii_case("kcc") {
         kcc_cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("dziennik") {
@@ -914,7 +917,21 @@ fn open_disk(app: &mut App) -> Option<(bool, String)> {
 }
 
 /// Wczytuje świat do Store i podpina magazyn. Opis dopisuje do `detail`.
+/// Dysk płyty (`device`): najpierw klucz główny pod hasłem (`klucz`); bez
+/// odblokowania świat zostaje zamknięty, a zapis wstrzymany.
 fn attach_world(app: &App, st: Storage, detail: &mut String) -> bool {
+    if st.device.is_some() {
+        let sep = if detail.is_empty() { "" } else { ", " };
+        match klucz::unlock(true) {
+            Ok(note) => detail.push_str(&format!("{sep}{note}")),
+            Err(e) => {
+                detail.push_str(&format!("{sep}{e}"));
+                st.hold();
+                *app.storage.borrow_mut() = Some(st);
+                return false;
+            }
+        }
+    }
     let sep = if detail.is_empty() { "" } else { ", " };
     let world = st.world.display().to_string();
     let ok = match st.load(&app.store) {
@@ -1226,6 +1243,47 @@ fn disk_fs_clean(app: &App) -> Outcome {
         }
         Err(e) => {
             println!("disk fs-clean: {e}");
+            Outcome::Err
+        }
+    }
+}
+
+/// `odblokuj`: hasło klucza głównego, potem świat z dysku (zastępuje bieżący
+/// Store). Dla dysku, którego przy starcie nie udało się odblokować.
+fn odblokuj(app: &App) -> Outcome {
+    let guard = app.storage.borrow();
+    let Some(st) = guard.as_ref() else {
+        println!("odblokuj: brak podłączonego dysku");
+        return Outcome::Err;
+    };
+    if st.writable() {
+        println!("odblokuj: świat już otwarty");
+        return Outcome::Ok;
+    }
+    match klucz::unlock(false) {
+        Ok(note) => println!("odblokuj: {note}"),
+        Err(e) => {
+            println!("odblokuj: {e}");
+            return Outcome::Err;
+        }
+    }
+    let world = st.world.display().to_string();
+    match st.load(&app.store) {
+        Ok(r) => {
+            app.lisp.remount_repl(&app.store);
+            app.lua.remount_session(&app.store);
+            app.synced.set(content_hash(&app.store.export_snapshot()));
+            match r {
+                Some(_) => {
+                    let s = app.store.stats();
+                    println!("odblokuj: świat {world} atoms={} bubbles={}", s.total, s.bubbles);
+                }
+                None => println!("odblokuj: nowy świat {world}"),
+            }
+            Outcome::Ok
+        }
+        Err(e) => {
+            println!("odblokuj: {e}");
             Outcome::Err
         }
     }
@@ -1940,6 +1998,8 @@ fn print_help() {
   run <katalog>/<plik> [arg...] uruchamia program lua z tego pliku w tym samym Store
   disk / disk format            stan świata / ext3 z dziennikiem na dysku z nieznanymi danymi
   disk fs-clean                 usuwa jawne kopie /data/fs ze starszych wersji
+  odblokuj                      hasło klucza głównego płyty (master.key pod Argon2id),
+                                gdy przy starcie świat został zamknięty
   db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
                                 PSK, profil HSS, server_pk: /data/cynober/client.json
                                 nieznany serwer: pytanie o odcisk (bez terminala odmowa)

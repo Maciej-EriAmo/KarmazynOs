@@ -20,6 +20,8 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std", "z
 getrandom = "0.2"
 flate2 = "1"
 serde_json = "1"
+# klucz główny (także pod hasłem KWK1 na płycie) — jedno miejsce z KAFD
+karmazyn_kafd = { path = "../karmazyn_kafd" }
 
 [profile.release]
 opt-level = 3
