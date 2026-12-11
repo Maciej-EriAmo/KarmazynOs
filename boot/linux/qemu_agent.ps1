@@ -4,7 +4,11 @@
 # Serwer i listener dzielą tymczasowy CYNOBER_DATA_HOME (ten sam węzeł, listener ufa serwerowi 1.3).
 # Listener: HOLON_LLM_BACKEND=mock (bez zewnętrznego LLM), poll co 1 s, świat szyny karmin_ae.
 # Listener leży poza repo: KARMIN_AE (domyślnie C:\Users\drwis\Karmin_Ae\karmazyn_listener.py).
+# Odpowiedź jest podpisana kluczem węzła listenera; płyta ufa przypiętemu serwerowi.
+# -Forger: zamiast listenera boot/linux/agent_forger.py podkłada odpowiedź podpisaną
+# obcym kluczem — płyta ma ją odrzucić (test negatywny).
 # Exit 0 = pass, 1 = fail, 2 = brak qemu, ISO, DBase albo listenera.
+param([switch]$Forger)
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $iso = Join-Path $Repo "out\KarmazynOS.iso"
@@ -50,7 +54,11 @@ for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
     try { $c = [Net.Sockets.TcpClient]::new("127.0.0.1", $dbPort); $c.Close(); $ready = $true } catch { Start-Sleep -Milliseconds 250 }
 }
 Start-Sleep -Milliseconds 400
-$lst = Start-Py "karmazyn_listener.py" "--host 127.0.0.1 --port $dbPort" $karminAe @{ HOLON_LLM_BACKEND = "mock"; KM_POLL_SEC = "1" }
+if ($Forger) {
+    $lst = Start-Py (Join-Path $PSScriptRoot "agent_forger.py") "127.0.0.1 $dbPort" $dbase @{ DBASE_ROOT = $dbase }
+} else {
+    $lst = Start-Py "karmazyn_listener.py" "--host 127.0.0.1 --port $dbPort" $karminAe @{ HOLON_LLM_BACKEND = "mock"; KM_POLL_SEC = "1" }
+}
 
 $args = @(
     "-machine", "pc,accel=tcg", "-m", "256", "-boot", "d", "-cdrom", $iso,
@@ -116,12 +124,24 @@ $k = $text.IndexOf("karmazyn_shell")
 Write-Host $(if ($k -ge 0) { $text.Substring($k) } else { $text })
 Write-Host "----- listener:"; Write-Host $lst.out.Result; Write-Host $lst.err.Result
 Write-Host "----- serwer (ostatnie):"; Write-Host (($srv.out.Result -split "`n") | Select-Object -Last 12)
-$checks = [ordered]@{
-    'tunel'           = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true"
-    'pytanie wysłane' = $text -match 'agent: wysłano \[[0-9a-f]+\]'
-    'odpowiedź'       = $text -match ([regex]::Escape("Ostatni user: $question"))
-    'status gotowe'   = $text -match 'stan  = gotowe'
-    'czyść'           = $text -match 'agent: usunięto \[[0-9a-f]+\]'
+if ($Forger) {
+    $checks = [ordered]@{
+        'tunel'            = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true"
+        'pytanie wysłane'  = $text -match 'agent: wysłano \[[0-9a-f]+\]'
+        'podróbka podana'  = $lst.out.Result -match '\[forger\] podłożono'
+        'podróbka odrzucona' = $text -match 'agent: odpowiedź podpisana przez inny węzeł niż zaufany — odpowiedź odrzucona'
+        'bez podróbki'     = ($text -notmatch '(?m)^PODROBIONE') -and ($text -notmatch 'odpowiedź = PODROBIONE')
+        'stan nie gotowe'  = $text -notmatch 'stan  = gotowe'
+    }
+} else {
+    $checks = [ordered]@{
+        'tunel'           = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true"
+        'pytanie wysłane' = $text -match 'agent: wysłano \[[0-9a-f]+\]'
+        'odpowiedź'       = $text -match ([regex]::Escape("Ostatni user: $question"))
+        'status gotowe'   = $text -match 'stan  = gotowe'
+        'podpisane'       = $lst.out.Result -match 'podpisane'
+        'czyść'           = $text -match 'agent: usunięto \[[0-9a-f]+\]'
+    }
 }
 $checks.GetEnumerator() | ForEach-Object { Write-Host ("{0} {1}" -f $(if ($_.Value) { "OK  " } else { "BRAK" }), $_.Key) }
 Remove-Item $home_ -Recurse -Force -ErrorAction SilentlyContinue
