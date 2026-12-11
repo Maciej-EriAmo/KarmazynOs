@@ -22,6 +22,10 @@ native/karmazyn_substrate_rs/target/
 native/karmazyn_substrate_rs/wheels/
 *.egg-info/
 
+# prefiks Tor A to wynik native/install_prefix.ps1 (binaria i kopie źródeł z
+# native/): buduje się lokalnie, nie leży w git
+dist/prefix/
+
 # runtime data lives in %LOCALAPPDATA%\KarmazynOs
 karmazyn_data/
 out/
