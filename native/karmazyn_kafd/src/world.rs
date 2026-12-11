@@ -833,22 +833,36 @@ mod store {
             }
             if !frames.is_empty() {
                 let mut chain = self.chain.clone();
-                let j = self.open_journal()?;
-                for a in &frames {
-                    let (_, body) = j.append_atom_body(a)?;
-                    if let Some((_, c)) = chain.as_mut() {
+                let written = (|| -> Result<()> {
+                    let j = self.open_journal()?;
+                    for a in &frames {
+                        let (_, body) = j.append_atom_body(a)?;
+                        if let Some((_, c)) = chain.as_mut() {
+                            *c = chain_step(c, &body);
+                        }
+                    }
+                    if let Some((g, c)) = chain.as_mut() {
+                        let mut m = Map::new();
+                        m.insert("gen".into(), Value::from(g.clone()));
+                        m.insert("chain".into(), Value::from(hex32(c)));
+                        let seal =
+                            crate::Atom::new(SEAL_FRAME, json::dumps(&m), "application/json", 50.0, 100.0, crate::A_RAW);
+                        let (_, body) = j.append_atom_body(&seal)?;
                         *c = chain_step(c, &body);
                     }
+                    j.commit()
+                })();
+                if let Err(e) = written {
+                    // część ramek mogła trafić na dysk bez pieczęci: dopisanie
+                    // dalej szłoby od łańcucha bez nich i następny odczyt uznałby
+                    // dziennik za podmieniony. Następny zapis jest pełny (nowa
+                    // generacja, pusty dziennik).
+                    if let Some(mut j) = self.journal.take() {
+                        let _ = j.close(false);
+                    }
+                    self.full = true;
+                    return Err(e);
                 }
-                if let Some((g, c)) = chain.as_mut() {
-                    let mut m = Map::new();
-                    m.insert("gen".into(), Value::from(g.clone()));
-                    m.insert("chain".into(), Value::from(hex32(c)));
-                    let seal = crate::Atom::new(SEAL_FRAME, json::dumps(&m), "application/json", 50.0, 100.0, crate::A_RAW);
-                    let (_, body) = j.append_atom_body(&seal)?;
-                    *c = chain_step(c, &body);
-                }
-                j.commit()?;
                 self.chain = chain;
             }
             self.keys = keys;
@@ -1477,6 +1491,38 @@ mod tests {
         assert!(log.save(&s).unwrap().compacted);
         let w = World::read(&path, Some("swiat"), Some(&[3u8; 32])).unwrap();
         assert!(w.meta.get(LOG_GEN).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Błąd w połowie zapisu przyrostowego (tu: dziennik niedostępny) nie
+    /// zostawia łańcucha, który przy następnym starcie wyglądałby na
+    /// podmieniony: kolejny zapis jest pełny i świat wczytuje się czysto.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn failed_incremental_save_forces_full_save_not_false_tamper() {
+        use karmazyn_substrate::Store;
+        let (dir, path, crypt, a) = chained_world("chain_fail");
+        let jp = journal_path(&path);
+        // pełny zapis: dziennik pusty (sam nagłówek), load go nie otwiera
+        let s = Store::new(true);
+        let mut log = WorldLog::new(&path, &crypt);
+        log.load(&s).unwrap();
+        log.compact(&s).unwrap();
+        drop(log);
+        let t = Store::new(true);
+        let mut log2 = WorldLog::new(&path, &crypt);
+        log2.load(&t).unwrap();
+        // dziennik niedostępny: zapis przyrostowy pada
+        std::fs::remove_file(&jp).unwrap();
+        std::fs::create_dir(&jp).unwrap();
+        t.atom_set_guest(a, 0, Some(b"v5".to_vec()));
+        assert!(log2.save(&t).is_err());
+        std::fs::remove_dir(&jp).unwrap();
+        // następny zapis pełny: nowa generacja, pusty dziennik
+        assert!(log2.save(&t).unwrap().compacted);
+        let u = Store::new(true);
+        WorldLog::new(&path, &crypt).load(&u).unwrap();
+        assert_eq!(u.atom_payload(a).as_deref(), Some(&b"v5"[..]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
