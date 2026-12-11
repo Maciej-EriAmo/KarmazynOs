@@ -134,6 +134,84 @@ fn safe(s: &str) -> String {
         .collect()
 }
 
+// ── podpis odpowiedzi ────────────────────────────────────────────────────────
+//
+// Listener (Karmin_Ae) podpisuje odpowiedź kluczem swojego węzła (Ed25519) i
+// zapisuje w bąblu pola `klucz` (pk hex) i `podpis` (hex). Płyta przyjmuje
+// stan końcowy tylko z ważnym podpisem zaufanego węzła: bez tego każdy klient
+// świata szyny mógł wpisać "gotowe" i dowolną odpowiedź.
+
+const ANSWER_DOMAIN: &[u8] = b"karmazyn-agent-answer-v1\0";
+
+/// Treść podpisu: domena, potem pola z długością (u32 BE) w UTF-8 — jak
+/// `answer_message` w `karmazyn_listener.py`. Nazwa bąbla i pytanie wiążą
+/// odpowiedź z tym jednym zapytaniem.
+fn answer_message(world: &str, bubble: &str, question: &str, status: &str, answer: &str) -> Vec<u8> {
+    let mut out = ANSWER_DOMAIN.to_vec();
+    for f in [world, bubble, question, status, answer] {
+        out.extend((f.len() as u32).to_be_bytes());
+        out.extend_from_slice(f.as_bytes());
+    }
+    out
+}
+
+/// Pytanie tak, jak listener je odczytał: `esc` zamienia końce linii na spacje.
+fn wire_question(q: &str) -> String {
+    q.replace(['\n', '\r'], " ")
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+        .collect()
+}
+
+/// Węzeł, którego podpis przyjmujemy: `KARMAZYN_AGENT_NODE` (node_id hex),
+/// inaczej uwierzytelniony (przypięty) serwer Karmin_DB tej sesji — listener
+/// działa na węźle serwera i dzieli jego klucz.
+fn trusted_node(db: &RefCell<Option<karmazyn_cynober::Client>>) -> Option<String> {
+    if let Some(n) = std::env::var("KARMAZYN_AGENT_NODE")
+        .ok()
+        .map(|v| v.trim().to_lowercase())
+        .filter(|v| !v.is_empty())
+    {
+        return Some(n);
+    }
+    db.borrow()
+        .as_ref()
+        .and_then(|c| c.info.server.as_ref().map(|p| p.node_id.clone()))
+}
+
+/// Sprawdza podpis odpowiedzi. `Err` z powodem do pokazania.
+fn verify_answer(
+    trusted: Option<&str>,
+    pk_hex: Option<&str>,
+    sig_hex: Option<&str>,
+    msg: &[u8],
+) -> Result<(), String> {
+    let trusted = trusted.ok_or(
+        "brak zaufanego węzła (serwer bez uwierzytelnienia 1.3; ustaw KARMAZYN_AGENT_NODE)",
+    )?;
+    let (Some(pk_hex), Some(sig_hex)) = (pk_hex, sig_hex) else {
+        return Err("odpowiedź bez podpisu".into());
+    };
+    let pk: [u8; 32] = unhex(pk_hex)
+        .and_then(|b| b.try_into().ok())
+        .ok_or("zły klucz w odpowiedzi")?;
+    let sig = unhex(sig_hex).ok_or("zły podpis w odpowiedzi")?;
+    if karmazyn_cynober::identity::node_id_of(&pk) != trusted {
+        return Err("odpowiedź podpisana przez inny węzeł niż zaufany".into());
+    }
+    if !karmazyn_cynober::identity::verify(&pk, msg, &sig) {
+        return Err("podpis nie zgadza się z odpowiedzią".into());
+    }
+    Ok(())
+}
+
 /// Wspólny świat szyny (płyta i listener muszą go wybrać oba).
 fn agent_world() -> String {
     std::env::var("KARMAZYN_AGENT_WORLD")
@@ -277,7 +355,7 @@ fn cmd_czytaj(
     }
     let bname = format!("km_{msg_id}");
     let kql = format!(
-        "WYPISZ \"status\", \"odpowiedź\" Z \"{}\"",
+        "WYPISZ \"status\", \"odpowiedź\", \"klucz\", \"podpis\" Z \"{}\"",
         esc(&bname)
     );
     let rows = match db_query(db, &kql) {
@@ -289,6 +367,28 @@ fn cmd_czytaj(
     };
     let status = project_field(&rows, "status");
     let odpowiedź = project_field(&rows, "odpowiedź");
+
+    // stan końcowy tylko z ważnym podpisem zaufanego węzła
+    if let Some(st @ ("gotowe" | "błąd" | "blad")) = status.as_deref() {
+        let pytanie = read_binding(store, bid, "pytanie").unwrap_or_default();
+        let msg = answer_message(
+            &agent_world(),
+            &bname,
+            &wire_question(&pytanie),
+            st,
+            odpowiedź.as_deref().unwrap_or(""),
+        );
+        let trusted = trusted_node(db);
+        if let Err(why) = verify_answer(
+            trusted.as_deref(),
+            project_field(&rows, "klucz").as_deref(),
+            project_field(&rows, "podpis").as_deref(),
+            &msg,
+        ) {
+            println!("agent: {why} — odpowiedź odrzucona");
+            return Outcome::Err;
+        }
+    }
 
     match status.as_deref() {
         Some("gotowe") => {
@@ -361,6 +461,51 @@ fn cmd_czysć(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Wektor z Pythona: `karmazyn_identity.NodeIdentity(bytes([7] * 32))`
+    /// podpisuje `answer_message` z `karmazyn_listener.py` (Ed25519 jest
+    /// deterministyczny). Ta sama treść po obu stronach co do bajtu.
+    const VEC_PK: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+    const VEC_NODE: &str = "ab65b667f16a9a4209f9eebb3e71363d";
+    const VEC_SIG: &str = "fc22db350fa75749424279b162b78150f5944f1cd0e311b07e30bc62c85cf034\
+                           321cfb61f669415d6c6dcb423bf2902008550a26945d262603d67e9fda16450c";
+    const VEC_BUBBLE: &str = "km_0123456789abcdef0123456789abcdef";
+    const VEC_Q: &str = "co to jest \"substrat\" T×reach?";
+    const VEC_A: &str = "zażółć \\ gęślą \"cytat\"";
+
+    #[test]
+    fn answer_message_matches_python_listener() {
+        let m = answer_message("karmin_ae", VEC_BUBBLE, VEC_Q, "gotowe", VEC_A);
+        let hex: String = m.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "6b61726d617a796e2d6167656e742d616e737765722d763100000000096b61726d696e5f61650000\
+             00236b6d5f30313233343536373839616263646566303132333435363738396162636465660000\
+             001f636f20746f206a65737420227375627374726174222054c39772656163683f000000066\
+             76f746f77650000001d7a61c5bcc3b3c582c487205c2067c499c59b6cc4852022637974617422"
+        );
+        assert_eq!(karmazyn_cynober::identity::node_id_of(&unhex(VEC_PK).unwrap().try_into().unwrap()), VEC_NODE);
+    }
+
+    #[test]
+    fn signed_answer_verifies_and_tampering_is_rejected() {
+        let ok = |q: &str, st: &str, a: &str, b: &str, node: Option<&str>, pk: Option<&str>, sig: Option<&str>| {
+            verify_answer(node, pk, sig, &answer_message("karmin_ae", b, q, st, a))
+        };
+        let good = (Some(VEC_NODE), Some(VEC_PK), Some(VEC_SIG));
+        assert_eq!(ok(VEC_Q, "gotowe", VEC_A, VEC_BUBBLE, good.0, good.1, good.2), Ok(()));
+        // podmieniona odpowiedź, status, pytanie albo bąbel
+        assert!(ok(VEC_Q, "gotowe", "PODROBIONE", VEC_BUBBLE, good.0, good.1, good.2).is_err());
+        assert!(ok(VEC_Q, "błąd", VEC_A, VEC_BUBBLE, good.0, good.1, good.2).is_err());
+        assert!(ok("inne pytanie", "gotowe", VEC_A, VEC_BUBBLE, good.0, good.1, good.2).is_err());
+        assert!(ok(VEC_Q, "gotowe", VEC_A, "km_ffff", good.0, good.1, good.2).is_err());
+        // bez podpisu, obcy węzeł, brak zaufanego węzła
+        assert!(ok(VEC_Q, "gotowe", VEC_A, VEC_BUBBLE, good.0, None, None).unwrap_err().contains("bez podpisu"));
+        let other = "00000000000000000000000000000000";
+        assert!(ok(VEC_Q, "gotowe", VEC_A, VEC_BUBBLE, Some(other), good.1, good.2).unwrap_err().contains("inny węzeł"));
+        assert!(ok(VEC_Q, "gotowe", VEC_A, VEC_BUBBLE, None, good.1, good.2).unwrap_err().contains("zaufanego"));
+        assert_eq!(wire_question("a\nb\r\nc"), "a b  c");
+    }
 
     #[test]
     fn answers_cannot_drive_the_terminal() {
