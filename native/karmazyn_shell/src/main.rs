@@ -665,6 +665,8 @@ fn weakening_env() -> Vec<&'static str> {
         ("CYNOBER_MASTER_KEY", set("CYNOBER_MASTER_KEY") || set("KARMAZYN_MASTER_KEY")),
         ("KARMAZYN_PASSPHRASE", set("KARMAZYN_PASSPHRASE")),
         ("KARMAZYN_FS_MIRROR", on("KARMAZYN_FS_MIRROR")),
+        // zmienia węzeł, którego podpis odpowiedzi agenta płyta przyjmuje
+        ("KARMAZYN_AGENT_NODE", set("KARMAZYN_AGENT_NODE")),
     ] {
         if weak {
             out.push(k);
