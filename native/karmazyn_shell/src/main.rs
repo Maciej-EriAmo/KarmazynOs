@@ -923,7 +923,12 @@ fn attach_world(app: &App, st: Storage, detail: &mut String) -> bool {
     if st.device.is_some() {
         let sep = if detail.is_empty() { "" } else { ", " };
         match klucz::unlock(true) {
-            Ok(note) => detail.push_str(&format!("{sep}{note}")),
+            Ok(note) => {
+                detail.push_str(&format!("{sep}{note}"));
+                if let Some(c) = klucz::seal_client_config() {
+                    detail.push_str(&format!(", {c}"));
+                }
+            }
             Err(e) => {
                 detail.push_str(&format!("{sep}{e}"));
                 st.hold();
@@ -1261,7 +1266,12 @@ fn odblokuj(app: &App) -> Outcome {
         return Outcome::Ok;
     }
     match klucz::unlock(false) {
-        Ok(note) => println!("odblokuj: {note}"),
+        Ok(note) => {
+            println!("odblokuj: {note}");
+            if let Some(c) = klucz::seal_client_config() {
+                println!("odblokuj: {c}");
+            }
+        }
         Err(e) => {
             println!("odblokuj: {e}");
             return Outcome::Err;
@@ -2002,6 +2012,7 @@ fn print_help() {
                                 gdy przy starcie świat został zamknięty
   db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
                                 PSK, profil HSS, server_pk: /data/cynober/client.json
+                                (po odblokowaniu klucza pieczętowany do client.kafx)
                                 nieznany serwer: pytanie o odcisk (bez terminala odmowa)
   db <zapytanie>                KarminQL przez tunel (np. db ZDROWIE); db info / db close
   db kim / db znane             odcisk tego węzła i serwera / przypięte węzły
