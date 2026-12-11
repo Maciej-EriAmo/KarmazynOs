@@ -474,6 +474,12 @@ impl Journal {
     }
 
     pub fn append_atom(&mut self, a: &Atom) -> Result<u64> {
+        self.append_atom_body(a).map(|(n, _)| n)
+    }
+
+    /// Jak [`Journal::append_atom`]; zwraca też ciało ramki tak, jak leży na
+    /// dysku (po kopercie KX1) — do łańcucha integralności dziennika świata.
+    pub fn append_atom_body(&mut self, a: &Atom) -> Result<(u64, Vec<u8>)> {
         let body = if self.encrypt && !is_kx1(&a.data) {
             let data = cipher::wrap_payload(&a.data, &self.world, a.id.as_bytes(), self.master.as_deref())?;
             let mut stored = Atom::new(a.id.clone(), data, a.mime.clone(), a.t, a.t_max, a.atype);
@@ -488,7 +494,7 @@ impl Journal {
             self.last_tick = h.tick;
         }
         self.sync()?;
-        Ok(n)
+        Ok((n, body))
     }
 
     pub fn checkpoint(&mut self, tick: u64, causality: &str, t_min: f32, t_max: f32, kind: u8) -> Result<u64> {
@@ -498,6 +504,29 @@ impl Journal {
         self.last_tick = tick;
         self.sync()?;
         Ok(n)
+    }
+
+    /// Atomy w kolejności pliku z surowym ciałem ramki (jak na dysku) i
+    /// offsetem końca ramki w pliku. KX1 odszyfrowane.
+    pub fn atoms_raw(&self) -> Result<Vec<(Atom, Vec<u8>, u64)>> {
+        let mut r = FlowReader::new(std::io::BufReader::new(File::open(&self.path)?), false);
+        r.read_header()?;
+        let mut pos = 8u64;
+        let mut out = Vec::new();
+        while let Some((kind, body)) = r.next_frame(true)? {
+            pos += 5 + body.len() as u64 + 4;
+            match kind {
+                FT_ATOM => {
+                    if let Some(a) = decode_atom(&body) {
+                        let a = unwrap_atom(a, &self.world, self.master.as_deref(), self.encrypt)?;
+                        out.push((a, body, pos));
+                    }
+                }
+                FT_END => break,
+                _ => {}
+            }
+        }
+        Ok(out)
     }
 
     /// Atomy od początku pliku (osobny uchwyt), KX1 odszyfrowane.
