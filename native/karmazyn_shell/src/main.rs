@@ -619,6 +619,11 @@ fn print_boot(
     }
     if let Some((ok, detail)) = disk {
         line(*ok, "disk", detail);
+        if *ok {
+            if let Some(note) = disk::fs_mirror_note(Path::new(disk::DATA_MOUNT), disk::fs_mirror_enabled()) {
+                line(false, "fs", &note);
+            }
+        }
     }
     match net {
         Some(Ok(l)) => line(true, "net", l),
@@ -984,12 +989,15 @@ fn write_if_changed(app: &App) -> Option<Result<usize, String>> {
     let r = st.save(&app.store).map(|r| r.docs);
     if r.is_ok() {
         app.synced.set(h);
-        project_programs(app);
+        if disk::fs_mirror_enabled() {
+            project_programs(app);
+        }
     }
     Some(r)
 }
 
-/// Kopia wirtualnego systemu plików na zamontowanym dysku: `/data/fs/...`.
+/// Jawna kopia wirtualnego systemu plików na zamontowanym dysku: `/data/fs/...`.
+/// Tylko z `KARMAZYN_FS_MIRROR` (zob. [`disk::fs_mirror_enabled`]).
 fn project_programs(app: &App) {
     let root = Path::new(disk::DATA_MOUNT);
     for d in app.lua.fs_dirs(&app.store) {
@@ -1071,12 +1079,16 @@ fn edit_program(app: &App, dir: &str, file: &str) -> Outcome {
     let mut save = |text: &str| -> Result<String, String> {
         let warn = (kind == "lua").then(|| app.lua.check_syntax(&title, text).err()).flatten();
         app.lua.fs_write(&app.store, dir, file, &kind, text.as_bytes())?;
-        let mirrored = match disk::project_program(Path::new(disk::DATA_MOUNT), dir, file, text.as_bytes()) {
-            Ok(()) if Path::new(disk::DATA_MOUNT).is_dir() => {
-                format!(", plik {}/fs/{dir}/{file}", disk::DATA_MOUNT)
+        let mirrored = if !disk::fs_mirror_enabled() {
+            String::new()
+        } else {
+            match disk::project_program(Path::new(disk::DATA_MOUNT), dir, file, text.as_bytes()) {
+                Ok(()) if Path::new(disk::DATA_MOUNT).is_dir() => {
+                    format!(", jawna kopia {}/fs/{dir}/{file}", disk::DATA_MOUNT)
+                }
+                Ok(()) => String::new(),
+                Err(e) => format!(", plik: {e}"),
             }
-            Ok(()) => String::new(),
-            Err(e) => format!(", plik: {e}"),
         };
         let disk = match (app.autosync, write_if_changed(app)) {
             (true, Some(Ok(_))) => ", świat zapisany".to_string(),
@@ -1100,7 +1112,9 @@ fn edit_program(app: &App, dir: &str, file: &str) -> Outcome {
     }
 }
 
-/// `run katalog/plik [arg...]`. Brak w Store, a jest kopia na `/data/fs`, wciąga ją do Store.
+/// `run katalog/plik [arg...]`. Z `KARMAZYN_FS_MIRROR`: brak w Store, a jest kopia
+/// na `/data/fs`, wciąga ją do Store. Bez niej plik spoza świata (bez KAFX, bez
+/// uwierzytelnienia) nie wchodzi.
 fn run_program(app: &App, parts: &[&str]) -> Outcome {
     let spec = parts[1..].join(" ");
     if spec.is_empty() {
@@ -1108,7 +1122,7 @@ fn run_program(app: &App, parts: &[&str]) -> Outcome {
         return Outcome::Err;
     }
     if let Some((dir, file)) = parts.get(1).and_then(|p| LuaEvaluator::fs_split(p)) {
-        if app.lua.fs_read(&app.store, dir, file).is_none() {
+        if app.lua.fs_read(&app.store, dir, file).is_none() && disk::fs_mirror_enabled() {
             if let Some(bytes) = disk::read_program(Path::new(disk::DATA_MOUNT), dir, file) {
                 let kind = if file.ends_with(".lua") { "lua" } else { "txt" };
                 if let Err(e) = app.lua.fs_write(&app.store, dir, file, kind, &bytes) {
@@ -1161,6 +1175,9 @@ fn disk_status(app: &App, parts: &[&str]) -> Outcome {
     if parts.get(1).is_some_and(|p| p.eq_ignore_ascii_case("format")) {
         return disk_format(app);
     }
+    if parts.get(1).is_some_and(|p| p.eq_ignore_ascii_case("fs-clean")) {
+        return disk_fs_clean(app);
+    }
     let guard = app.storage.borrow();
     let Some(st) = guard.as_ref() else {
         match app.pending_device.borrow().as_deref() {
@@ -1186,6 +1203,32 @@ fn disk_status(app: &App, parts: &[&str]) -> Outcome {
         if st.writable() { "" } else { " ZAPIS WSTRZYMANY" }
     );
     Outcome::Ok
+}
+
+/// `disk fs-clean`: usuwa jawną kopię `/data/fs` ze starszych wersji. Pliki
+/// `karmazyn.fs` zostają w Store i w świecie KAFX.
+fn disk_fs_clean(app: &App) -> Outcome {
+    if app.storage.borrow().is_none() {
+        println!("disk fs-clean: brak podłączonego dysku");
+        return Outcome::Err;
+    }
+    if disk::fs_mirror_enabled() {
+        println!("disk fs-clean: KARMAZYN_FS_MIRROR włączony — kopia wróciłaby przy następnym zapisie");
+        return Outcome::Err;
+    }
+    match disk::fs_mirror_clean(Path::new(disk::DATA_MOUNT)) {
+        Ok(n) => {
+            println!(
+                "disk fs-clean: usunięto {n} plików z {}/fs; ext4 nie zeruje zwolnionych bloków,                  dawna treść może zostać na surowym dysku do nadpisania",
+                disk::DATA_MOUNT
+            );
+            Outcome::Ok
+        }
+        Err(e) => {
+            println!("disk fs-clean: {e}");
+            Outcome::Err
+        }
+    }
 }
 
 /// `disk format`: tylko dysk, którego nie podłączono (nieznane dane).
@@ -1892,9 +1935,11 @@ fn print_help() {
                                 (KARMAZYN_AUTOSYNC=0 wyłącza)
   edit <etykieta>               edytor źródła bąbla (^S zapis, ^Q wyjście, ^K linia, ^L odśwież)
   edit <katalog>/<plik>         plik w wirtualnym fs (Store). .lua jest programem.
-                                Z dyskiem kopia ląduje w /data/fs i wraca ze światem
+                                wraca ze światem (KAFX); jawna kopia w /data/fs tylko
+                                z KARMAZYN_FS_MIRROR=1
   run <katalog>/<plik> [arg...] uruchamia program lua z tego pliku w tym samym Store
   disk / disk format            stan świata / ext3 z dziennikiem na dysku z nieznanymi danymi
+  disk fs-clean                 usuwa jawne kopie /data/fs ze starszych wersji
   db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
                                 PSK, profil HSS, server_pk: /data/cynober/client.json
                                 nieznany serwer: pytanie o odcisk (bez terminala odmowa)

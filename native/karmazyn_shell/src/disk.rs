@@ -54,6 +54,60 @@ pub fn project_program(root: &Path, dir: &str, file: &str, data: &[u8]) -> Resul
     std::fs::write(path, data).map_err(|e| e.to_string())
 }
 
+/// `KARMAZYN_FS_MIRROR=1|true|yes|on`: jawna kopia `karmazyn.fs` w `/data/fs`.
+///
+/// Domyślnie wyłączona. Świat leży na dysku w kopercie KAFX, a kopia to
+/// zwykłe pliki ext4 bez szyfrowania i bez uwierzytelnienia: treść widać
+/// z surowego dysku, a podrzucony plik `run` wciągnąłby do Store. Pliki
+/// `karmazyn.fs` i bez niej wracają ze światem.
+pub fn fs_mirror_enabled() -> bool {
+    std::env::var("KARMAZYN_FS_MIRROR")
+        .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+/// Linia startowa o kopii w `<root>/fs`. `None`: kopia wyłączona i nie ma
+/// starej. Zawsze ostrzeżenie: jawna treść leży poza KAFX.
+pub fn fs_mirror_note(root: &Path, enabled: bool) -> Option<String> {
+    let dir = root.join("fs");
+    if enabled {
+        return Some(format!(
+            "KARMAZYN_FS_MIRROR: pliki karmazyn.fs jawnie w {} (poza KAFX)",
+            dir.display()
+        ));
+    }
+    dir.is_dir().then(|| {
+        format!(
+            "{} z poprzedniej wersji: jawne kopie poza KAFX, nieużywane — `disk fs-clean` usuwa",
+            dir.display()
+        )
+    })
+}
+
+/// `disk fs-clean`: usuwa `<root>/fs`. Zwraca liczbę usuniętych plików.
+/// Bloki ext4 po usuniętych plikach nie są zerowane.
+pub fn fs_mirror_clean(root: &Path) -> Result<usize, String> {
+    fn count(p: &Path) -> usize {
+        std::fs::read_dir(p)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| match e.file_type() {
+                        Ok(t) if t.is_dir() => count(&e.path()),
+                        _ => 1,
+                    })
+                    .sum()
+            })
+            .unwrap_or(0)
+    }
+    let dir = root.join("fs");
+    if !dir.is_dir() {
+        return Ok(0);
+    }
+    let n = count(&dir);
+    std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(n)
+}
+
 /// Odczyt kopii z dysku. Brak pliku albo zła nazwa to `None`.
 pub fn read_program(root: &Path, dir: &str, file: &str) -> Option<Vec<u8>> {
     std::fs::read(program_path(root, dir, file)?).ok()
@@ -430,6 +484,25 @@ mod tests {
         );
         assert!(program_path(&dir, "..", "x").is_none());
         assert!(read_program(&dir, "..", "hej.lua").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mirror_note_and_clean() {
+        let dir = std::env::temp_dir().join(format!("shell_fs_mirror_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // wyłączona i bez starej kopii: nic do powiedzenia
+        assert_eq!(fs_mirror_note(&dir, false), None);
+        assert!(fs_mirror_note(&dir, true).unwrap().contains("jawnie"));
+        assert_eq!(fs_mirror_clean(&dir).unwrap(), 0);
+
+        project_program(&dir, "prog", "a.lua", b"return 1").unwrap();
+        project_program(&dir, "notatki", "b", b"tajne").unwrap();
+        assert!(fs_mirror_note(&dir, false).unwrap().contains("disk fs-clean"));
+        assert_eq!(fs_mirror_clean(&dir).unwrap(), 2);
+        assert!(!dir.join("fs").exists());
+        assert_eq!(fs_mirror_note(&dir, false), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
