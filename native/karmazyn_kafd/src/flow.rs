@@ -4,7 +4,7 @@
 //! Ramka: `[type:1][size:4 = len(body)+4][body][crc32(body):4]`, big-endian.
 //! Nagłówek strumienia: `KAFS` + wersja 0x0200 + flagi.
 
-use crate::cipher::{self, infer_world_from_path, is_kx1, plain_requested};
+use crate::cipher::{self, infer_world_from_path, is_kx1, plain_requested, Accept};
 use crate::json;
 use crate::seek::{Layout, Writer};
 use crate::{
@@ -158,6 +158,16 @@ impl Crypt {
         self.encrypt.unwrap_or_else(|| !plain_requested())
     }
 
+    /// Co wolno przyjąć z dysku: świat zapisywany szyfrowanie wraca tylko
+    /// w kopercie ([`Accept::Sealed`]), jawny — w każdej postaci.
+    pub fn accept(&self) -> Accept {
+        if self.encrypt() {
+            Accept::Sealed
+        } else {
+            Accept::Any
+        }
+    }
+
     fn world_for(&self, path: &Path) -> String {
         self.world.clone().unwrap_or_else(|| infer_world_from_path(path))
     }
@@ -167,9 +177,17 @@ impl Crypt {
     }
 }
 
-/// KX1 → dane jawne (AAD = id). Atom jawny bez zmian.
-fn unwrap_atom(a: Atom, world: &str, master: Option<&[u8]>) -> Result<Atom> {
+/// KX1 → dane jawne (AAD = id). Atom jawny bez zmian, chyba że dziennik
+/// jest szyfrowany (`sealed`): wtedy jawna ramka to podmiana bez klucza
+/// (wstrzyknięty albo — pustą treścią — usunięty dokument) i jest błędem.
+fn unwrap_atom(a: Atom, world: &str, master: Option<&[u8]>, sealed: bool) -> Result<Atom> {
     if !is_kx1(&a.data) {
+        if sealed {
+            return err(format!(
+                "KAFS: jawna ramka {:?} w szyfrowanym dzienniku — możliwa podmiana",
+                a.id
+            ));
+        }
         return Ok(a);
     }
     let plain = cipher::unwrap_payload(&a.data, world, a.id.as_bytes(), master)?;
@@ -371,7 +389,7 @@ impl Journal {
         }
         let existing = fs::metadata(&path).map(|m| m.len() >= 8).unwrap_or(false);
         let (file, recovered) = if existing {
-            let rec = recover_with(&path, &world, master.as_deref())?;
+            let rec = recover_with(&path, &world, master.as_deref(), crypt.encrypt())?;
             let mut f = OpenOptions::new().read(true).write(true).open(&path)?;
             f.seek(SeekFrom::End(0))?;
             (f, rec)
@@ -488,7 +506,7 @@ impl Journal {
         r.read_header()?;
         r.atoms(min_t)?
             .into_iter()
-            .map(|a| unwrap_atom(a, &self.world, self.master.as_deref()))
+            .map(|a| unwrap_atom(a, &self.world, self.master.as_deref(), self.encrypt))
             .collect()
     }
 
@@ -509,7 +527,7 @@ impl Journal {
 
 /// `recover`: skan ramek, obcięcie po ostatnim dobrym CRC. Klatka termiczna
 /// w KX1 jest odszyfrowywana, żeby odczytać tick (jak w Pythonie).
-fn recover_with(path: &Path, world: &str, master: Option<&[u8]>) -> Result<Recovery> {
+fn recover_with(path: &Path, world: &str, master: Option<&[u8]>, sealed: bool) -> Result<Recovery> {
     let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut rec = Recovery {
         truncated: false,
@@ -568,7 +586,7 @@ fn recover_with(path: &Path, world: &str, master: Option<&[u8]>) -> Result<Recov
             FT_ATOM => {
                 rec.frames += 1;
                 if let Some(a) = decode_atom(body) {
-                    let a = unwrap_atom(a, world, master)?;
+                    let a = unwrap_atom(a, world, master, sealed)?;
                     if let Some(h) = peek_thermal_header(&a.data) {
                         rec.last_tick = h.tick;
                     }
