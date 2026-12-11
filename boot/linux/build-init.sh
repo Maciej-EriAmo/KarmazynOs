@@ -8,7 +8,7 @@ printf '%s\n' \
 apk_ok=1
 i=1
 while [ "$i" -le 5 ]; do
-  if apk add --no-cache gcc make musl-dev linux-headers linux-virt-dev=6.18.57-r0; then
+  if apk add --no-cache gcc make musl-dev linux-headers linux-virt-dev=6.18.67-r0; then
     apk_ok=0
     break
   fi

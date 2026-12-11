@@ -4,14 +4,14 @@ $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot
 $Cache = Join-Path $env:LOCALAPPDATA "KarmazynOs"
 New-Item -ItemType Directory -Force -Path $Cache | Out-Null
-$vmlinuz = Join-Path $Cache "vmlinuz-virt-6.18.57"
-$kApk = Join-Path $Cache "linux-virt.apk"
-$bbApk = Join-Path $Cache "busybox-static.apk"
-$bbUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-static-1.37.0-r31.apk"
+$vmlinuz = Join-Path $Cache "vmlinuz-virt-6.18.67"
+$kApk = Join-Path $Cache "linux-virt-6.18.67-r0.apk"
+$bbApk = Join-Path $Cache "busybox-static-1.37.0-r32.apk"
+$bbUrl = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-static-1.37.0-r32.apk"
 # Wejścia budowy przypięte SHA-256 (podpis Alpine i datahash sprawdzone 2026-12-11
 # kluczami z minirootfs, którego sumę publikuje Alpine). Zła suma = stop, plik do
-# usunięcia ręcznie. linux-virt-6.18.57-r0 i busybox-static-1.37.0-r31 zniknęły już
-# z repozytorium v3.24: działa kopia w cache (%LOCALAPPDATA%\KarmazynOs).
+# usunięcia ręcznie. Alpine usuwa stare wydania z v3.24: nazwy w cache mają wersję
+# (%LOCALAPPDATA%\KarmazynOs), a podbicie = nowe pobranie, podpis, nowa suma.
 function Assert-Sha256([string]$path, [string]$sha, [string]$name) {
     $h = (Get-FileHash $path -Algorithm SHA256).Hash
     if ($h -ne $sha) {
@@ -21,10 +21,10 @@ function Assert-Sha256([string]$path, [string]$sha, [string]$name) {
 }
 if (-not (Test-Path $kApk) -or (Get-Item $kApk).Length -lt 1000000) {
   Write-Host "GET linux-virt"
-  curl.exe -fL --retry 2 -o $kApk "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.57-r0.apk"
+  curl.exe -fL --retry 2 -o $kApk "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/linux-virt-6.18.67-r0.apk"
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-Assert-Sha256 $kApk "414AA2572EF88164B1AF9905FA6DFBE863BF50F6130D895D57282DEA3E15F7B9" "linux-virt-6.18.57-r0"
+Assert-Sha256 $kApk "4B03CEC8FCFACEAB1F1FCAE958E0D3B2502318554D2C44B990B012A834C9284F" "linux-virt-6.18.67-r0"
 python -c @"
 import tarfile
 from pathlib import Path
@@ -38,11 +38,13 @@ if (-not (Test-Path $bbApk)) {
   curl.exe -fL --retry 2 -o $bbApk $bbUrl
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
-Assert-Sha256 $bbApk "B0D6CFC585D7FDD12DF359CC5D38D5E45894E9E9E78C4059EB41577D022EC734" "busybox-static-1.37.0-r31"
+Assert-Sha256 $bbApk "97273277973F6290D6FA1AAF1480D21BEF04F5C6ED176517E83BA8AD7129881A" "busybox-static-1.37.0-r32"
 
 $work = Join-Path $Repo "out\hsl-guest"
 $share = Join-Path $Repo "out\hsl-build"
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
+# stary holo_hsl.ko w $share kończyłby pętlę niżej od razu, bez budowy
+if (Test-Path $share) { Remove-Item $share -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $work, "$work\bin", "$work\src", "$work\etc", "$work\proc", "$work\sys", "$work\dev", "$work\new", "$work\host", $share | Out-Null
 python -c @"
 import tarfile
