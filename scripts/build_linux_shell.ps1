@@ -122,9 +122,28 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $out = Join-Path $Repo "out"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
+# Narzędzia na płytę: tylko pliki .lua śledzone w git. Katalog lua_bin bywa
+# miejscem na lokalne, ignorowane pliki (np. notatki z tokenami) — pakowanie
+# go wprost wnosiło je do obrazu.
+$luaStage = Join-Path $out "linux-lua-bin"
+if (Test-Path $luaStage) { Remove-Item $luaStage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $luaStage | Out-Null
+$tracked = @(git -C $Repo ls-files -- "lua_bin/*.lua")
+if ($LASTEXITCODE -ne 0 -or $tracked.Count -eq 0) {
+    Write-Host "Brak listy narzędzi z git (git ls-files lua_bin/*.lua)."
+    exit 2
+}
+foreach ($f in $tracked) { Copy-Item (Join-Path $Repo $f) $luaStage }
 $initrd = Join-Path $out "initramfs.cpio"
-python (Join-Path $Repo "scripts\pack_initramfs.py") $elf $initrd --dir "lua_bin=$(Join-Path $Repo 'lua_bin')" --dir "lib/modules=$mods" --dir "font=$font"
+python (Join-Path $Repo "scripts\pack_initramfs.py") $elf $initrd --dir "lua_bin=$luaStage" --dir "lib/modules=$mods" --dir "font=$font"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+# bramka: lua_bin = dokładnie lista z git, żadnego wzorca sekretu w obrazie
+python (Join-Path $Repo "scripts\check_initramfs.py") $initrd --lua-bin $luaStage
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item $initrd -Force
+    Write-Host "Initramfs odrzucony (check_initramfs)."
+    exit 1
+}
 
 $grub = $env:GRUB_DIR
 if (-not $grub) { $grub = Join-Path $cache "grub-2.12-for-windows" }

@@ -144,7 +144,8 @@ $nano = "tool nano razy`nlocal a, b = ...`n`nreturn tonumber(a) * tonumber(b)`n.
 # edytor z kursorem: pusty plik, "return a", Home, wstaw linię nad, End, dopisz, ^S, ^Q
 # dwie porcje: po pierwszej edytor rysuje tylko zmienione wiersze (linia 1 + pasek)
 $keys = "`e[Hlocal a = ...`r`e[F..' kursor'" + [char]0x13 + [char]0x11
-$seeds = @(Get-ChildItem (Join-Path $Repo "lua_bin\*.lua")).Count
+# te same narzędzia, które budowa kładzie na płytę (śledzone w git)
+$seeds = @(git -C $Repo ls-files -- "lua_bin/*.lua").Count
 # ziarno + trwaly, hello, powitanie, mat, suma, razy, kursor, po_sync, licznik
 # (bez stempla czasu i wpisów dziennika: tych przybywa z każdym rozruchem)
 $atoms = $seeds + 9
