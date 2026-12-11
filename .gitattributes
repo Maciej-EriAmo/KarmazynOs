@@ -1,0 +1,5 @@
+# Pliki wsadowe Windows zawsze z CRLF w katalogu roboczym: cmd.exe źle parsuje
+# końce linii LF (etykiety, goto, „'M' is not recognized”), niezależnie od
+# core.autocrlf u danej osoby. W repozytorium (indeks) zostają LF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
