@@ -112,15 +112,26 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-/// Prosty unikalny identyfikator wiadomości (hex timestamp w ns + rand bajt).
-fn new_msg_id() -> String {
-    let ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut r = [0u8; 2];
-    let _ = getrandom::getrandom(&mut r);
-    format!("{ns:016x}{:04x}", u16::from_ne_bytes(r))
+/// Identyfikator wiadomości: 128 losowych bitów (hex). Wcześniej czas w ns
+/// + 16 bitów — dało się go odgadnąć i podłożyć odpowiedź pod cudze pytanie.
+fn new_msg_id() -> Result<String, String> {
+    let mut r = [0u8; 16];
+    getrandom::getrandom(&mut r).map_err(|e| format!("agent: losowość: {e}"))?;
+    Ok(r.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Tekst z Karmin_DB do terminala: znaki sterujące (ESC i reszta C0 poza
+/// `\n` i `\t`, DEL, C1) zamienione na U+FFFD. Odpowiedź pisze ktoś spoza
+/// płyty; sekwencje ANSI/OSC mogłyby przestawić terminal, podmienić tytuł
+/// albo ukryć tekst.
+fn safe(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
 }
 
 /// Wspólny świat szyny (płyta i listener muszą go wybrać oba).
@@ -213,7 +224,13 @@ fn cmd_pytaj(
         println!("usage: agent pytaj <tekst pytania>");
         return Outcome::Err;
     }
-    let msg_id = new_msg_id();
+    let msg_id = match new_msg_id() {
+        Ok(id) => id,
+        Err(e) => {
+            println!("{e}");
+            return Outcome::Err;
+        }
+    };
     let bname = format!("km_{msg_id}");
     let czas = now_unix();
     let kql = format!(
@@ -254,7 +271,7 @@ fn cmd_czytaj(
     let stan = read_binding(store, bid, "stan").unwrap_or_default();
     if stan == "gotowe" {
         if let Some(odp) = read_binding(store, bid, "odpowiedź") {
-            println!("{odp}");
+            println!("{}", safe(&odp));
             return Outcome::Ok;
         }
     }
@@ -278,7 +295,7 @@ fn cmd_czytaj(
             let odp = odpowiedź.unwrap_or_else(|| "(brak treści odpowiedzi)".into());
             write_binding(store, bid, "odpowiedź", E_A, &odp);
             write_binding(store, bid, "stan", E_STAN, "gotowe");
-            println!("{odp}");
+            println!("{}", safe(&odp));
             Outcome::Ok
         }
         Some("błąd") | Some("blad") => {
@@ -287,7 +304,7 @@ fn cmd_czytaj(
             Outcome::Err
         }
         Some(s) => {
-            println!("agent: status = {s} — odpowiedź jeszcze nie gotowa");
+            println!("agent: status = {} — odpowiedź jeszcze nie gotowa", safe(s));
             Outcome::Ok
         }
         None => {
@@ -305,11 +322,11 @@ fn cmd_status(store: &Store) -> Outcome {
     let id = read_binding(store, bid, "id").unwrap_or_else(|| "(brak)".into());
     let stan = read_binding(store, bid, "stan").unwrap_or_else(|| "(brak)".into());
     let pytanie = read_binding(store, bid, "pytanie").unwrap_or_else(|| "(brak)".into());
-    println!("id    = {id}");
-    println!("stan  = {stan}");
-    println!("pytanie = {pytanie}");
+    println!("id    = {}", safe(&id));
+    println!("stan  = {}", safe(&stan));
+    println!("pytanie = {}", safe(&pytanie));
     if let Some(odp) = read_binding(store, bid, "odpowiedź") {
-        println!("odpowiedź = {odp}");
+        println!("odpowiedź = {}", safe(&odp));
     }
     Outcome::Ok
 }
@@ -344,6 +361,24 @@ fn cmd_czysć(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn answers_cannot_drive_the_terminal() {
+        let evil = "ok\x1b]0;tytuł\x07\x1b[2J\x1b[8mukryte\u{9b}31m\x7f";
+        let out = safe(evil);
+        assert!(!out.chars().any(|c| c.is_control() && c != '\n' && c != '\t'), "{out:?}");
+        assert!(out.starts_with("ok") && out.contains("ukryte"));
+        assert_eq!(safe("zażółć\n\tgęślą"), "zażółć\n\tgęślą");
+    }
+
+    #[test]
+    fn message_ids_are_random_128_bit() {
+        let a = new_msg_id().unwrap();
+        let b = new_msg_id().unwrap();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
 
     #[test]
     fn esc_unesc_roundtrip() {
