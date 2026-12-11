@@ -257,7 +257,7 @@ pub fn write_world(
 #[cfg(feature = "substrate")]
 pub use store::{
     journal_path, load_store, save_store, snapshot_from_world, world_from_snapshot, LoadReport, SaveReport,
-    WorldLog, COMPACT_MIN, NATIVE_FRAME,
+    WorldLog, COMPACT_MIN, LOG_GEN, NATIVE_FRAME, SEAL_FRAME,
 };
 
 #[cfg(feature = "substrate")]
@@ -477,6 +477,64 @@ mod store {
         Ok(counts)
     }
 
+    /// Wynik sprawdzenia łańcucha dziennika.
+    struct ChainCheck {
+        /// Ramki do zastosowania: wszystkie przed ostatnią zgodną pieczęcią.
+        committed: Vec<crate::Atom>,
+        /// Wartość łańcucha po ostatniej zgodnej pieczęci.
+        chain: [u8; 32],
+        /// Offset w pliku końca ostatniej pieczęci (8 = sam nagłówek).
+        committed_end: u64,
+        /// Ramki po ostatniej pieczęci (przerwany zapis): pominięte.
+        torn: bool,
+        /// Dziennik zapieczętowany inną generacją (np. po przerwanym compact):
+        /// cały pominięty, jego zmiany są już w migawce albo są obce.
+        stale: bool,
+    }
+
+    /// Sprawdza łańcuch dziennika generacji `gen`. Niezgodna pieczęć tej
+    /// generacji = błąd (ramki podmienione, wstawione, przestawione albo
+    /// powtórzone). Ostatnia granica, której nie da się wykryć lokalnie:
+    /// obcięcie całych ostatnich zapisów i podmiana całego dysku na starszą
+    /// kopię — to wymaga licznika poza dyskiem.
+    fn verify_chain(gen: &str, raw: Vec<(crate::Atom, Vec<u8>, u64)>) -> Result<ChainCheck> {
+        let mut chain = chain_start(gen);
+        let mut pending = Vec::new();
+        let mut out = ChainCheck { committed: Vec::new(), chain, committed_end: 8, torn: false, stale: false };
+        let mut seals = 0usize;
+        for (a, body, end) in raw {
+            if a.id == SEAL_FRAME {
+                let seal = json::loads(&a.data)
+                    .ok_or_else(|| Error("KAFS: uszkodzona pieczęć dziennika".into()))?;
+                let sg = seal.get("gen").and_then(Value::as_str).unwrap_or("");
+                if sg != gen {
+                    if seals == 0 {
+                        out.stale = true;
+                        out.committed.clear();
+                        return Ok(out);
+                    }
+                    return err("KAFS: pieczęć innej generacji w środku dziennika — możliwa podmiana");
+                }
+                if seal.get("chain").and_then(Value::as_str) != Some(hex32(&chain).as_str()) {
+                    return err(
+                        "KAFS: łańcuch dziennika niezgodny z pieczęcią — ramki podmienione, wstawione, \
+                         przestawione albo powtórzone",
+                    );
+                }
+                chain = chain_step(&chain, &body);
+                out.committed.append(&mut pending);
+                out.chain = chain;
+                out.committed_end = end;
+                seals += 1;
+            } else {
+                chain = chain_step(&chain, &body);
+                pending.push(a);
+            }
+        }
+        out.torn = !pending.is_empty();
+        Ok(out)
+    }
+
     /// Id ramki z licznikami `native` (następne id, `reaped`) w dzienniku.
     pub const NATIVE_FRAME: &str = "@native";
     /// Dziennik nie mniejszy niż tyle bajtów, zanim próg wymusi compact.
@@ -538,6 +596,9 @@ mod store {
     /// `save_store` (czytelny dla Pythona); `<nazwa>.kafs` to dziennik KAFS
     /// z dokumentami, które zmieniły się od migawki, w KX1 tym samym kluczem
     /// świata. Pusta ramka = dokument usunięty; ramka `@native` = liczniki.
+    /// Świat szyfrowany: ramki tworzą łańcuch SHA-256 od generacji migawki
+    /// (`log_gen` w META), każdy zapis kończy pieczęć `@seal`; odczyt bierze
+    /// tylko ramki pod zgodną pieczęcią (zob. `verify_chain`).
     /// Odczyt: migawka, potem ramki po kolei. Compact: pełny zapis migawki,
     /// potem pusty dziennik — przerwany w środku zostawia stan do odtworzenia.
     pub struct WorldLog {
@@ -550,6 +611,45 @@ mod store {
         journal: Option<crate::Journal>,
         /// Następny zapis musi być pełny (nowy świat, świat z obcymi id).
         full: bool,
+        /// Generacja migawki (`log_gen` w zaszyfrowanej META) i bieżąca
+        /// wartość łańcucha dziennika. `None` = świat bez łańcucha (jawny
+        /// albo sprzed łańcucha; pełny zapis go założy).
+        chain: Option<(String, [u8; 32])>,
+    }
+
+    /// Ramka-pieczęć: koniec jednego zapisu przyrostowego. Treść (w KX1, jak
+    /// każda ramka szyfrowanego świata): `{"gen": …, "chain": hex}`.
+    pub const SEAL_FRAME: &str = "@seal";
+    /// Klucz META migawki z generacją łańcucha dziennika.
+    pub const LOG_GEN: &str = "log_gen";
+
+    /// Łańcuch integralności dziennika: start z generacji migawki, potem
+    /// `SHA-256(łańcuch ‖ ciało ramki)` dla każdej ramki atomu w kolejności.
+    /// Pieczęć niesie wartość sprzed siebie. Powtórka starszej prawdziwej
+    /// ramki, przestawienie, usunięcie ze środka albo dziennik innej migawki
+    /// psują zgodność z pieczęcią.
+    fn chain_start(gen: &str) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::new()
+            .chain_update(b"karmazyn-kafs-chain-v1\0")
+            .chain_update(gen.as_bytes())
+            .finalize()
+            .into()
+    }
+
+    fn chain_step(prev: &[u8; 32], body: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        Sha256::new().chain_update(prev).chain_update(body).finalize().into()
+    }
+
+    fn hex32(b: &[u8; 32]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    fn new_gen() -> Result<String> {
+        let mut g = [0u8; 16];
+        getrandom::getrandom(&mut g).map_err(|e| Error(format!("losowość: {e}")))?;
+        Ok(g.iter().map(|x| format!("{x:02x}")).collect())
     }
 
     impl WorldLog {
@@ -566,7 +666,13 @@ mod store {
                 native: Map::new(),
                 journal: None,
                 full: true,
+                chain: None,
             }
+        }
+
+        /// Szyfrowany świat: dziennik z łańcuchem i pieczęciami.
+        fn chained(&self) -> bool {
+            self.crypt.accept() == crate::cipher::Accept::Sealed
         }
 
         pub fn kafd(&self) -> &Path {
@@ -604,10 +710,35 @@ mod store {
                 return err(format!("{}: to nie jest świat {STORE_META}", self.kafd.display()));
             }
             let (mut replayed, mut truncated) = (0, false);
+            // generacja z zaszyfrowanej migawki (read_with przyjął tylko KAFX)
+            let gen = if self.chained() {
+                w.meta.get(LOG_GEN).and_then(Value::as_str).map(str::to_string)
+            } else {
+                None
+            };
+            self.chain = gen.as_ref().map(|g| (g.clone(), chain_start(g)));
+            let mut stale = false;
+            let mut cut_at: Option<u64> = None;
             if self.journal_bytes() > 8 {
                 let j = self.open_journal()?;
                 truncated = j.recovered.truncated;
-                for a in j.atoms(0.0)? {
+                let atoms: Vec<crate::Atom> = match &gen {
+                    None => j.atoms(0.0)?,
+                    Some(g) => {
+                        let raw = j.atoms_raw()?;
+                        let v = verify_chain(g, raw)?;
+                        stale = v.stale;
+                        if v.torn {
+                            truncated = true;
+                            cut_at = Some(v.committed_end);
+                        }
+                        if let Some((_, c)) = self.chain.as_mut() {
+                            *c = v.chain;
+                        }
+                        v.committed
+                    }
+                };
+                for a in atoms {
                     replayed += 1;
                     if a.id == NATIVE_FRAME {
                         if let Some(n) = json::loads(&a.data) {
@@ -622,6 +753,16 @@ mod store {
                         }
                     }
                 }
+            }
+            // ogon bez pieczęci (przerwany zapis) nie wchodzi i znika przed
+            // następnym dopisaniem, żeby łańcuch szedł od ostatniej pieczęci
+            if let Some(end) = cut_at {
+                if let Some(mut j) = self.journal.take() {
+                    j.close(false)?;
+                }
+                let f = std::fs::OpenOptions::new().write(true).open(&self.kafs)?;
+                f.set_len(end)?;
+                f.sync_all()?;
             }
             let (atoms, bubbles) = install_world(store, &w);
             let report = LoadReport {
@@ -644,7 +785,12 @@ mod store {
             // migracja ze starego XOR: pierwszy zapis to pełna migawka w KAFX
             let resealed = self.crypt.accept() == crate::cipher::Accept::Sealed
                 && w.stored != Some(crate::cipher::Stored::Kafx);
+            // świat szyfrowany bez łańcucha (starszy) albo dziennik innej
+            // migawki: pełny zapis zakłada nową generację i pusty dziennik
+            let unchained = self.chained() && self.chain.is_none();
             self.full = resealed
+                || unchained
+                || stale
                 || on_disk.len() != self.keys.len()
                 || self.keys.keys().any(|k| !on_disk.contains(k.as_str()));
             Ok(Some(report))
@@ -686,11 +832,24 @@ mod store {
                 ));
             }
             if !frames.is_empty() {
+                let mut chain = self.chain.clone();
                 let j = self.open_journal()?;
                 for a in &frames {
-                    j.append_atom(a)?;
+                    let (_, body) = j.append_atom_body(a)?;
+                    if let Some((_, c)) = chain.as_mut() {
+                        *c = chain_step(c, &body);
+                    }
+                }
+                if let Some((g, c)) = chain.as_mut() {
+                    let mut m = Map::new();
+                    m.insert("gen".into(), Value::from(g.clone()));
+                    m.insert("chain".into(), Value::from(hex32(c)));
+                    let seal = crate::Atom::new(SEAL_FRAME, json::dumps(&m), "application/json", 50.0, 100.0, crate::A_RAW);
+                    let (_, body) = j.append_atom_body(&seal)?;
+                    *c = chain_step(c, &body);
                 }
                 j.commit()?;
+                self.chain = chain;
             }
             self.keys = keys;
             self.native = native;
@@ -709,7 +868,14 @@ mod store {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
-            let n = write_world(&self.kafd, &docs, extra.clone(), &self.crypt, saved)?;
+            // nowa generacja łańcucha: dziennik poprzedniej migawki (np. po
+            // przerwanym compact) nie przejdzie jako dziennik tej
+            let mut meta_extra = extra.clone();
+            let gen = if self.chained() { Some(new_gen()?) } else { None };
+            if let Some(g) = &gen {
+                meta_extra.insert(LOG_GEN.into(), Value::from(g.clone()));
+            }
+            let n = write_world(&self.kafd, &docs, meta_extra, &self.crypt, saved)?;
             if let Some(mut j) = self.journal.take() {
                 j.close(false)?;
             }
@@ -722,6 +888,10 @@ mod store {
                 _ => Map::new(),
             };
             self.full = false;
+            self.chain = gen.map(|g| {
+                let c = chain_start(&g);
+                (g, c)
+            });
             Ok(SaveReport { frames: 0, compacted: true, docs: n })
         }
     }
@@ -893,6 +1063,7 @@ mod tests {
         let strip = |m: &Map<String, Value>| {
             let mut m = m.clone();
             m.remove("saved");
+            m.remove(LOG_GEN);
             m
         };
         assert_eq!(strip(&x.meta), strip(&y.meta));
@@ -1076,6 +1247,236 @@ mod tests {
         assert!(log.save(&s).unwrap().compacted);
         assert!(crate::cipher::is_kafx(&std::fs::read(&path).unwrap()));
         assert_eq!(WorldLog::new(&path, &crypt).load(&Store::new(true)).unwrap().unwrap().atoms, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Surowe ramki dziennika: (nagłówek 8 B, lista całych ramek z CRC).
+    #[cfg(feature = "substrate")]
+    fn kafs_frames(b: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut out = Vec::new();
+        let mut pos = 8;
+        while pos + 5 <= b.len() {
+            let size = u32::from_be_bytes(b[pos + 1..pos + 5].try_into().unwrap()) as usize;
+            out.push(b[pos..pos + 5 + size].to_vec());
+            pos += 5 + size;
+        }
+        (b[..8].to_vec(), out)
+    }
+
+    #[cfg(feature = "substrate")]
+    fn has(f: &[u8], needle: &[u8]) -> bool {
+        f.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// Ramki pogrupowane w zapisy: każdy kończy się pieczęcią (id w ramce
+    /// jest jawny, szyfrowana jest tylko treść).
+    #[cfg(feature = "substrate")]
+    fn kafs_commits(frames: &[Vec<u8>]) -> Vec<Vec<Vec<u8>>> {
+        let mut out = vec![Vec::new()];
+        for f in frames {
+            out.last_mut().unwrap().push(f.clone());
+            if has(f, SEAL_FRAME.as_bytes()) {
+                out.push(Vec::new());
+            }
+        }
+        if out.last().unwrap().is_empty() {
+            out.pop();
+        }
+        out
+    }
+
+    /// Id atomu ramki: [typ:1][rozmiar:4][id_len:2][id]… (id jest jawne).
+    #[cfg(feature = "substrate")]
+    fn frame_id(f: &[u8]) -> String {
+        let n = u16::from_be_bytes([f[5], f[6]]) as usize;
+        String::from_utf8_lossy(&f[7..7 + n]).into_owned()
+    }
+
+    /// Ramka dokumentu `id` w zapisie.
+    #[cfg(feature = "substrate")]
+    fn doc_frame(commit: &[Vec<u8>], id: &str) -> Vec<u8> {
+        let v: Vec<&Vec<u8>> = commit.iter().filter(|f| frame_id(f) == id).collect();
+        assert_eq!(v.len(), 1, "jedna ramka {id} w zapisie");
+        v[0].clone()
+    }
+
+    #[cfg(feature = "substrate")]
+    fn kafs_join(h: &[u8], frames: &[Vec<u8>]) -> Vec<u8> {
+        let mut v = h.to_vec();
+        for f in frames {
+            v.extend_from_slice(f);
+        }
+        v
+    }
+
+    /// Świat z łańcuchem: migawka (gen) + dwa zapisy przyrostowe tego samego
+    /// atomu („v1”, „v2”). Zwraca (katalog, ścieżka, krypto, id atomu).
+    #[cfg(feature = "substrate")]
+    fn chained_world(name: &str) -> (std::path::PathBuf, std::path::PathBuf, crate::Crypt, u32) {
+        use karmazyn_substrate::Store;
+        let dir = tmpdir(name);
+        let path = dir.join("swiat.kafd");
+        let crypt = crate::Crypt::with_master(&[3u8; 32]);
+        let s = Store::new(true);
+        let root = s.bubble_new("r", None);
+        s.set_root(root);
+        let a = s.atom_new("var", "x", 60.0);
+        s.bind(root, "x", a).unwrap();
+        let mut log = WorldLog::new(&path, &crypt);
+        log.save(&s).unwrap();
+        s.atom_set_guest(a, 0, Some(b"v1".to_vec()));
+        log.save(&s).unwrap();
+        s.atom_set_guest(a, 0, Some(b"v2".to_vec()));
+        log.save(&s).unwrap();
+        (dir, path, crypt, a)
+    }
+
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn chain_seals_every_save_and_reloads() {
+        use karmazyn_substrate::Store;
+        let (dir, path, crypt, a) = chained_world("chain_ok");
+        let w = World::read(&path, Some("swiat"), Some(&[3u8; 32])).unwrap();
+        assert!(w.meta.get(LOG_GEN).and_then(Value::as_str).is_some_and(|g| g.len() == 32));
+        let (_, frames) = kafs_frames(&std::fs::read(journal_path(&path)).unwrap());
+        // dwa zapisy, każdy zakończony pieczęcią
+        let commits = kafs_commits(&frames);
+        assert_eq!(commits.len(), 2);
+        assert!(commits.iter().all(|c| has(c.last().unwrap(), SEAL_FRAME.as_bytes())));
+        let t = Store::new(true);
+        let rep = WorldLog::new(&path, &crypt).load(&t).unwrap().unwrap();
+        assert_eq!(t.atom_payload(a).as_deref(), Some(&b"v2"[..]));
+        assert_eq!((rep.replayed, rep.truncated), (2, false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Powtórka starszej prawdziwej ramki („v1”) przed ostatnią pieczęcią =
+    /// błąd; doklejona na końcu bez pieczęci = ogon, pominięty (bez cofnięcia).
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn replayed_old_frame_cannot_roll_back() {
+        use karmazyn_substrate::Store;
+        let (dir, path, crypt, a) = chained_world("chain_replay");
+        let jp = journal_path(&path);
+        let (h, f) = kafs_frames(&std::fs::read(&jp).unwrap());
+        let c = kafs_commits(&f);
+        // prawdziwa ramka atomu z treścią „v1” (starsza wersja)
+        let old_v1 = doc_frame(&c[0], &format!("a{a}"));
+
+        // wstawiona przed ostatnią pieczęć: łańcuch się nie zgadza
+        let mut ins = f.clone();
+        ins.insert(f.len() - 1, old_v1.clone());
+        let inserted = kafs_join(&h, &ins);
+        std::fs::write(&jp, &inserted).unwrap();
+        let e = WorldLog::new(&path, &crypt).load(&Store::new(true)).unwrap_err();
+        assert!(e.0.contains("łańcuch"), "{e:?}");
+        assert_eq!(std::fs::read(&jp).unwrap(), inserted, "przy błędzie dziennik nietknięty");
+
+        // doklejona na końcu: nie wchodzi, stan zostaje „v2”, ogon obcięty
+        let mut app = f.clone();
+        app.push(old_v1);
+        let appended = kafs_join(&h, &app);
+        std::fs::write(&jp, &appended).unwrap();
+        let t = Store::new(true);
+        let rep = WorldLog::new(&path, &crypt).load(&t).unwrap().unwrap();
+        assert_eq!(t.atom_payload(a).as_deref(), Some(&b"v2"[..]));
+        assert!(rep.truncated);
+        assert_eq!(std::fs::read(&jp).unwrap(), kafs_join(&h, &f));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn reordered_frames_are_rejected() {
+        use karmazyn_substrate::Store;
+        let (dir, path, crypt, a) = chained_world("chain_reorder");
+        let jp = journal_path(&path);
+        let (h, f) = kafs_frames(&std::fs::read(&jp).unwrap());
+        let c = kafs_commits(&f);
+        // zapisy zamienione miejscami: każdy z pieczęcią, ale łańcuch nie
+        let swapped: Vec<Vec<u8>> = c[1].iter().chain(c[0].iter()).cloned().collect();
+        std::fs::write(&jp, kafs_join(&h, &swapped)).unwrap();
+        assert!(WorldLog::new(&path, &crypt).load(&Store::new(true)).is_err());
+        // pierwsza pieczęć usunięta: druga obejmuje ramki, których nie zna
+        let no_seal: Vec<Vec<u8>> = c[0][..c[0].len() - 1].iter().chain(c[1].iter()).cloned().collect();
+        std::fs::write(&jp, kafs_join(&h, &no_seal)).unwrap();
+        assert!(WorldLog::new(&path, &crypt).load(&Store::new(true)).is_err());
+        // ramka dokumentu ze środka usunięta
+        let doc = doc_frame(&c[0], &format!("a{a}"));
+        let dropped: Vec<Vec<u8>> = c[0].iter().filter(|x| **x != doc).chain(c[1].iter()).cloned().collect();
+        std::fs::write(&jp, kafs_join(&h, &dropped)).unwrap();
+        assert!(WorldLog::new(&path, &crypt).load(&Store::new(true)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dziennik poprzedniej migawki (np. skopiowany sprzed compact) nie
+    /// nakłada starych zmian na nową migawkę.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn journal_of_older_generation_is_ignored() {
+        use karmazyn_substrate::Store;
+        let (dir, path, crypt, a) = chained_world("chain_gen");
+        let jp = journal_path(&path);
+        let old_journal = std::fs::read(&jp).unwrap();
+        let s = Store::new(true);
+        let mut log = WorldLog::new(&path, &crypt);
+        log.load(&s).unwrap();
+        s.atom_set_guest(a, 0, Some(b"v3".to_vec()));
+        log.compact(&s).unwrap();
+        std::fs::write(&jp, &old_journal).unwrap();
+        let t = Store::new(true);
+        let mut back = WorldLog::new(&path, &crypt);
+        back.load(&t).unwrap();
+        assert_eq!(t.atom_payload(a).as_deref(), Some(&b"v3"[..]));
+        // następny zapis jest pełny: nowa generacja, pusty dziennik
+        assert!(back.save(&t).unwrap().compacted);
+        assert_eq!(back.journal_bytes(), 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Przerwany zapis (ramka bez pieczęci) znika przed następnym, a łańcuch
+    /// idzie dalej od ostatniej pieczęci.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn torn_tail_is_cut_and_chain_continues() {
+        use karmazyn_substrate::Store;
+        let (dir, path, crypt, a) = chained_world("chain_torn");
+        let jp = journal_path(&path);
+        let (h, f) = kafs_frames(&std::fs::read(&jp).unwrap());
+        // drugi zapis przerwany przed pieczęcią
+        let c = kafs_commits(&f);
+        let torn: Vec<Vec<u8>> = c[0].iter().chain(c[1][..c[1].len() - 1].iter()).cloned().collect();
+        std::fs::write(&jp, kafs_join(&h, &torn)).unwrap();
+        let s = Store::new(true);
+        let mut log = WorldLog::new(&path, &crypt);
+        assert!(log.load(&s).unwrap().unwrap().truncated);
+        assert_eq!(s.atom_payload(a).as_deref(), Some(&b"v1"[..]));
+        s.atom_set_guest(a, 0, Some(b"v4".to_vec()));
+        log.save(&s).unwrap();
+        let t = Store::new(true);
+        let rep = WorldLog::new(&path, &crypt).load(&t).unwrap().unwrap();
+        assert_eq!(t.atom_payload(a).as_deref(), Some(&b"v4"[..]));
+        assert!(!rep.truncated);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Świat szyfrowany sprzed łańcucha (bez `log_gen`) wczytuje się jak
+    /// dawniej, a pierwszy zapis zakłada łańcuch.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn world_without_chain_gets_one_on_next_save() {
+        use karmazyn_substrate::Store;
+        let dir = tmpdir("chain_legacy");
+        let path = dir.join("swiat.kafd");
+        let crypt = crate::Crypt::with_master(&[3u8; 32]);
+        let docs = vec![("a1".to_string(), encode_doc("var", "x", 55.0, Map::new(), b"stary"))];
+        write_world(&path, &docs, Map::new(), &crypt, 1.0).unwrap();
+        let s = Store::new(true);
+        let mut log = WorldLog::new(&path, &crypt);
+        assert_eq!(log.load(&s).unwrap().unwrap().atoms, 1);
+        assert!(log.save(&s).unwrap().compacted);
+        let w = World::read(&path, Some("swiat"), Some(&[3u8; 32])).unwrap();
+        assert!(w.meta.get(LOG_GEN).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
