@@ -58,6 +58,20 @@ fn ask_new() -> Result<String, String> {
     Err("nie ustawiono hasła".into())
 }
 
+/// Po odblokowaniu: jawny `client.json` (PSK, profil HSS) → `client.kafx`
+/// kluczem głównym. Opis do linii startowej albo `None`, gdy nie było czego.
+pub fn seal_client_config() -> Option<String> {
+    let home = cipher::data_home();
+    match karmazyn_cynober::seal_client_config(&home) {
+        Ok(true) => Some(format!(
+            "client.json zapieczętowany ({}); stara jawna treść mogła zostać w wolnych blokach dysku",
+            karmazyn_cynober::CLIENT_SEALED
+        )),
+        Ok(false) => None,
+        Err(e) => Some(format!("client.json: {e}")),
+    }
+}
+
 /// Odblokowanie (albo założenie) klucza pod hasłem. `allow_env`: przy starcie
 /// także `KARMAZYN_PASSPHRASE`. Zwraca opis do linii startowej.
 pub fn unlock(allow_env: bool) -> Result<String, String> {
