@@ -27,6 +27,7 @@ use karmazyn_lua::Evaluator as LuaEvaluator;
 use karmazyn_substrate::{state_for_t, Store, StoreSnapshot, T_INIT};
 use std::env;
 use std::io::{self, BufRead, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::process;
 use std::sync::mpsc;
@@ -108,6 +109,13 @@ fn main() {
         .and_then(|v| v.trim().parse::<u64>().ok())
     {
         lua.set_budget((n > 0).then_some(n));
+    }
+    // KARMAZYN_LUA_MEM_MB=<MiB sterty gościa>, 0 = bez limitu (domyślnie 64)
+    if let Some(mb) = env::var("KARMAZYN_LUA_MEM_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        lua.set_memory_limit((mb > 0).then(|| mb.saturating_mul(1024 * 1024)));
     }
     let autosync_on = env::var("KARMAZYN_AUTOSYNC").map_or(true, |v| v.trim() != "0");
     let mut app = App {
@@ -238,8 +246,10 @@ fn main() {
                 match line_rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                     Ok(m) => m,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        run_epochs(&app, 1, false);
-                        autosync(&app);
+                        guarded("epoka", (), || {
+                            run_epochs(&app, 1, false);
+                            autosync(&app);
+                        });
                         let now = Instant::now();
                         // po długim poleceniu nie nadrabiamy epok seriami
                         next_epoch = Some(if at + p > now { at + p } else { now + p });
@@ -263,8 +273,11 @@ fn main() {
             ask(true);
             continue;
         }
-        let outcome = dispatch(&app, line);
-        autosync(&app);
+        let outcome = guarded(line, Outcome::Err, || {
+            let outcome = dispatch(&app, line);
+            autosync(&app);
+            outcome
+        });
         match outcome {
             Outcome::Ok => {}
             Outcome::Quit => {
@@ -280,6 +293,19 @@ fn main() {
         ask(true);
     }
     println!("bye");
+}
+
+/// Panika w procesie 1 kończy się paniką jądra („Attempted to kill init”).
+/// Polecenie albo epoka, które spanikują, zostają przerwane, a shell działa
+/// dalej. Szczegóły (miejsce, komunikat) wypisuje domyślny hook paniki.
+fn guarded<T>(what: &str, fallback: T, f: impl FnOnce() -> T) -> T {
+    match panic::catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            println!("[{}] przerwane przez panikę — shell działa dalej", clip(what, 60));
+            fallback
+        }
+    }
 }
 
 fn dispatch(app: &App, line: &str) -> Outcome {
@@ -1878,6 +1904,7 @@ fn print_help() {
   (define x 10) / lisp <expr>   mini-Lisp guest (atoms = vars)
   lua <chunk>                   Lua guest (mlua). return karmazyn._VERSION
                                 limit instrukcji na chunk: KARMAZYN_LUA_BUDGET (0 = brak)
+                                limit sterty gościa: KARMAZYN_LUA_MEM_MB (domyślnie 64, 0 = brak)
   tool <etykieta> [args] | :tool  bąbel kodu po etykiecie. samo tool wypisuje etykiety
   servitor                      servitory w zasięgu: stan i T atomu src ich bąbla kodu
   servitor up|down <etykieta>   wiąże / odpina bąbel kodu z bąblem servitory; krok w każdej
@@ -1901,6 +1928,13 @@ batch: non-zero exit if a command fails (assert/save/bind/…)"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_keeps_shell_alive_after_panic() {
+        assert!(guarded("ok", Outcome::Err, || Outcome::Ok) == Outcome::Ok);
+        let out = guarded("boom", Outcome::Err, || -> Outcome { panic!("test") });
+        assert!(out == Outcome::Err);
+    }
 
     #[test]
     fn label_refs_resolve_to_newest_bubble() {
