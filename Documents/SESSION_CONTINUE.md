@@ -4,6 +4,7 @@
 **Repo Os:** `main` @ **`fef7a95`** (+ commit z tym plikiem)  
 **DBase:** `master` @ **`87916bd`** (serwer 9.0.0)  
 **Karmin_Ae:** `main` @ **`5200869`** (listener, podpisane odpowiedzi) · **model_Ai_breit:** `master` @ **`ce1f4a0`** (`holon_backend.py`)  
+**Mapa drogowa:** [`ROADMAP.md`](ROADMAP.md)  
 **Kanon:** [`KANON.md`](KANON.md) — jądro Linuksa jest nośnikiem (proces, sterowniki). System plików to bąble i atomy w KAFD. Sieć to Cynober-Secure-1.3/HSL do Karmin_DB.
 
 **Zasada konstrukcji (2026-11-02):** tylko jądro jest z Linuksa. Element systemu jest bąblem i atomami w Store, a jego życiem rządzi T×reach. Plik, katalog, proces potomny, sygnał, kod wyjścia, ścieżka XDG to szczegóły nośnika — nie model i nie to, co widać w UI. Budowa zgodna z Linuksem jest błędem konstrukcyjnym. Przemianowanie nie jest naprawą.
