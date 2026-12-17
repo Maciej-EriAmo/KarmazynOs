@@ -17,6 +17,7 @@ mod editor;
 mod ext2;
 mod klucz;
 mod kompilator;
+mod dhcp;
 mod net;
 mod servitor;
 
@@ -136,7 +137,7 @@ fn main() {
     // Ziarno wchodzi do świata tylko na płycie (PID 1). Na hoście shell
     // zostaje operatorem: batch stage2 liczy bąble i id atomów od zera.
     let tools = if is_pid1() { absorb_seeds(&app) } else { None };
-    let net_line = if is_pid1() { open_net() } else { None };
+    let net_line = if is_pid1() { open_net(&app) } else { None };
     let args: Vec<String> = env::args().skip(1).collect();
 
     // batch: -e "cmd" ...  and/or trailing script file of commands
@@ -394,7 +395,7 @@ fn dispatch(app: &App, line: &str) -> Outcome {
     } else if head.eq_ignore_ascii_case("odblokuj") {
         odblokuj(app)
     } else if head.eq_ignore_ascii_case("net") {
-        net_cmd(&parts)
+        net_cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("kcc") {
         kcc_cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("dziennik") {
@@ -677,20 +678,32 @@ fn weakening_env() -> Vec<&'static str> {
     out
 }
 
-/// PID 1: sterownik sieci (moduły) i adres z `KARMAZYN_IP`. `None` = bez sieci.
-fn open_net() -> Option<Result<String, String>> {
-    let cfg = match net::config_from_env() {
-        Ok(Some(c)) => c,
-        Ok(None) => return None,
+/// PID 1: sterownik sieci (moduły) i adres z `KARMAZYN_IP` albo z DHCP
+/// (`KARMAZYN_NET=dhcp`). `None` = bez sieci.
+fn open_net(app: &App) -> Option<Result<String, String>> {
+    let mode = match net::mode_from_env() {
+        Ok(net::Mode::Off) => return None,
+        Ok(m) => m,
         Err(e) => return Some(Err(e)),
     };
     let _ = disk::load_modules();
-    Some(net::bring_up(&cfg))
+    Some(match mode {
+        net::Mode::Static(cfg) => net::bring_up(&cfg),
+        net::Mode::Dhcp(iface) => take_lease(app, &iface),
+        net::Mode::Off => unreachable!(),
+    })
 }
 
-/// `net` / `net status` · `net down [iface]` · `net up [iface]`.
+/// DHCP na `iface`; dzierżawa idzie do świata (atom `dhcp` w korzeniu `net`).
+fn take_lease(app: &App, iface: &str) -> Result<String, String> {
+    let lease = net::dhcp(iface)?;
+    dhcp::record(&app.store, &lease);
+    Ok(lease.line())
+}
+
+/// `net` / `net status` · `net down [iface]` · `net up [iface]` · `net dhcp [iface]`.
 /// Zmiana stanu tylko na płycie (PID 1) — shell na hoście nie rusza sieci hosta.
-fn net_cmd(parts: &[&str]) -> Outcome {
+fn net_cmd(app: &App, parts: &[&str]) -> Outcome {
     let sub = parts.get(1).copied().unwrap_or("status");
     let iface = parts.get(2).copied();
     let change = |what: &str| -> Option<Outcome> {
@@ -724,10 +737,29 @@ fn net_cmd(parts: &[&str]) -> Outcome {
                 return o;
             }
             let _ = disk::load_modules();
-            net::up(iface)
+            match net::up(iface) {
+                Ok(Some(l)) => Ok(l),
+                // KARMAZYN_NET=dhcp: `net up` bierze dzierżawę
+                Ok(None) => take_lease(app, &iface.map(str::to_string).unwrap_or_else(net::default_iface)),
+                Err(e) => Err(e),
+            }
+        }
+        "dhcp" => {
+            if iface == Some("pokaż") || iface == Some("pokaz") {
+                match dhcp::recorded(&app.store) {
+                    Some(t) => print!("{t}"),
+                    None => println!("net dhcp: brak dzierżawy w świecie"),
+                }
+                return Outcome::Ok;
+            }
+            if let Some(o) = change("dhcp") {
+                return o;
+            }
+            let _ = disk::load_modules();
+            take_lease(app, &iface.map(str::to_string).unwrap_or_else(net::default_iface))
         }
         _ => {
-            println!("usage: net [status] | net down [iface] | net up [iface]");
+            println!("usage: net [status] | net down [iface] | net up [iface] | net dhcp [iface|pokaż]");
             return Outcome::Err;
         }
     };
@@ -2102,7 +2134,10 @@ fn print_help() {
                                 gdy przy starcie świat został zamknięty
   net / net status              interfejsy: stan, łącze, adres, brama, mac, mtu
   net down [iface]              wyłącza interfejs (domyślnie KARMAZYN_NET_IF / eth0)
-  net up [iface]                znowu adres z KARMAZYN_IP/KARMAZYN_GW (lo: 127.0.0.1/8)
+  net up [iface]                znowu adres z KARMAZYN_IP/KARMAZYN_GW (lo: 127.0.0.1/8);
+                                z KARMAZYN_NET=dhcp — dzierżawa DHCP
+  net dhcp [iface]              adres, maska, brama z DHCP; dzierżawa = atom dhcp w bąblu net
+  net dhcp pokaż                dzierżawa zapisana w świecie
   db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
                                 PSK, profil HSS, server_pk: /data/cynober/client.json
                                 (po odblokowaniu klucza pieczętowany do client.kafx)

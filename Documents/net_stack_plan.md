@@ -14,7 +14,7 @@
 | Cynober klient (TCP) | `native/karmazyn_cynober` | DONE |
 | `db connect / db <KQL>` | `main.rs` | DONE |
 | Polecenia zarządzania interfejsami w shellu | `net.rs`, `net_cmd` w `main.rs` | `net` / `net status` / `net down` / `net up` — DONE 2026-12-17 (bramka `qemu_net.ps1`); `net route`, `net ping` — BRAK |
-| DHCP | — | **BRAK** |
+| DHCP | `dhcp.rs`, `net::dhcp` | `KARMAZYN_NET=dhcp`, `net dhcp [iface]`, `net dhcp pokaż` — DONE 2026-12-17 (bramka `qemu_net.ps1 -Dhcp`); odnowienie dzierżawy — BRAK |
 | WiFi | — | **BRAK** |
 | Bluetooth | — | **BRAK** |
 
@@ -46,6 +46,8 @@ net down [iface]      # wyłącz interfejs
 **QEMU test:** `qemu_net.ps1` — QEMU domyślnie daje DHCP (10.0.2.15/24, gw 10.0.2.2). Wystarczy usunąć `KARMAZYN_IP` z `grub.cfg` i dać `KARMAZYN_NET=dhcp`.
 
 **Bramka:** `qemu_net.ps1` z DHCP (bez statycznego IP), `db connect 10.0.2.2 PORT` działa po DHCP.
+
+**Stan 2026-12-17:** zrobione bez odnowienia. Gniazdo UDP 0.0.0.0:68 z `SO_BINDTODEVICE` i flagą BROADCAST (bez gniazda surowego — slirp odpowiada rozgłoszeniem). Dzierżawa = atom `dhcp` w korzeniu `net` (`iface`, `adres`, `brama`, `dns`, `serwer`, `dzierżawa`, `od`), `net dhcp pokaż`. `net up` przy `KARMAZYN_NET=dhcp` bierze dzierżawę. `KARMAZYN_NET=off` wyłącza sieć mimo `KARMAZYN_IP`. Bramka `qemu_net.ps1 -Dhcp` startuje jądro wprost (`-kernel`/`-initrd`, linia z `grub.cfg` bez `KARMAZYN_IP/GW/DISK`), więc `grub.cfg` płyty się nie zmienia. Zostało: servitor `dhcp` z odnowieniem (T1), DNS z dzierżawy jeszcze nieużywany, decyzja o domyślnym DHCP bez `KARMAZYN_IP` (niżej).
 
 ---
 
