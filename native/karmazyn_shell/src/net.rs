@@ -369,9 +369,19 @@ pub fn renew() -> Result<Option<(crate::dhcp::Lease, &'static str)>, String> {
         return Ok(None);
     };
     let now = dhcp::now_secs();
-    if !dhcp::due_at(&old, now) {
+    if !dhcp::due() {
         return Ok(None);
     }
+    let res = renew_with(&old, now);
+    if res.is_err() {
+        dhcp::note_failure(&old, now);
+    }
+    res.map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn renew_with(old: &crate::dhcp::Lease, now: u64) -> Result<(crate::dhcp::Lease, &'static str), String> {
+    use crate::dhcp;
     let fail = |e: String| {
         if dhcp::expired_at(&old, now) {
             format!("{e} (dzierżawa {} wygasła, adres zostaje)", old.ip)
@@ -384,13 +394,13 @@ pub fn renew() -> Result<Option<(crate::dhcp::Lease, &'static str)>, String> {
         .mac
         .filter(|m| m.iter().any(|b| *b != 0))
         .ok_or_else(|| format!("{}: brak adresu MAC", old.iface))?;
-    let (lease, way) = match dhcp::renew_exchange(&old, mac).map_err(&fail)? {
+    let (lease, way) = match dhcp::renew_exchange(old, mac).map_err(&fail)? {
         Some(l) => (l, "RENEWING"),
         None => (dhcp::acquire(&old.iface, mac).map_err(&fail)?, "DISCOVER"),
     };
-    apply(&lease.iface, lease.ip, lease.mask, lease.gw)?;
+    apply(&lease.iface, lease.ip, lease.mask, lease.gw).map_err(&fail)?;
     dhcp::set_session(&lease);
-    Ok(Some((lease, way)))
+    Ok((lease, way))
 }
 
 #[cfg(not(target_os = "linux"))]

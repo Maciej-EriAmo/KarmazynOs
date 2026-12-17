@@ -12,8 +12,10 @@
 //! dzierżawy; `KARMAZYN_DHCP_T1=<s>` nadpisuje — do bramek). Po T1 PID 1
 //! budzi servitor `dhcp` przez T; servitor woła `karmazyn.net.odnow()`:
 //! REQUEST z `ciaddr` unicastem do serwera (RENEWING), bez odpowiedzi albo
-//! z NAK — pełna wymiana od DISCOVER. Nieudana próba nie grzeje servitora,
-//! więc następną wyznacza jego stygnięcie.
+//! z NAK — pełna wymiana od DISCOVER. Wymiana blokuje PID 1 (do kilkunastu
+//! sekund, gdy serwer milczy), więc po nieudanej próbie następna przychodzi
+//! nie wcześniej niż po połowie czasu do końca dzierżawy, minimum 60 s
+//! (RFC 2131 4.4.5). Nieudana próba nie grzeje servitora: zasypia.
 
 use karmazyn_substrate::{AtomId, BubbleId, Store, T_INIT};
 use std::net::Ipv4Addr;
@@ -22,6 +24,11 @@ use std::sync::Mutex;
 /// Dzierżawa wzięta w tej sesji. Atom w świecie jest zapisem; odnawia się
 /// tylko to, co ta sesja dostała (stary atom z dysku nie budzi servitora).
 static SESSION: Mutex<Option<Lease>> = Mutex::new(None);
+/// Najwcześniejsza kolejna próba po nieudanym odnowieniu (czas uniksowy).
+static RETRY_AT: Mutex<Option<u64>> = Mutex::new(None);
+
+/// Minimalna przerwa między nieudanymi próbami (RFC 2131 4.4.5).
+pub const RETRY_MIN_SECS: u64 = 60;
 
 pub const LABEL: &str = "net";
 const LEASE_ATOM: &str = "dhcp";
@@ -247,6 +254,24 @@ fn lease_with(iface: &str, ack: &Reply, server: Ipv4Addr, since: u64, t1: Option
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn set_session(lease: &Lease) {
     *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease.clone());
+    *RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Kiedy następna próba po nieudanej w chwili `now`: połowa czasu do końca
+/// dzierżawy, nie mniej niż `RETRY_MIN_SECS` (także po wygaśnięciu).
+pub fn retry_at(lease: &Lease, now: u64) -> u64 {
+    let end = lease.since.saturating_add(lease.lease_secs as u64);
+    now + (end.saturating_sub(now) / 2).max(RETRY_MIN_SECS)
+}
+
+/// Nieudane odnowienie: wstrzymuje budzenie do `retry_at`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn note_failure(lease: &Lease, now: u64) {
+    *RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(retry_at(lease, now));
+}
+
+fn retry_allows(now: u64) -> bool {
+    RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| now >= t)
 }
 
 pub fn session() -> Option<Lease> {
@@ -270,9 +295,10 @@ pub fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Dzierżawa tej sesji jest po T1.
+/// Dzierżawa tej sesji jest po T1 i nie czekamy po nieudanej próbie.
 pub fn due() -> bool {
-    session().is_some_and(|l| due_at(&l, now_secs()))
+    let now = now_secs();
+    session().is_some_and(|l| due_at(&l, now)) && retry_allows(now)
 }
 
 fn find_net_bubble(store: &Store) -> Option<BubbleId> {
@@ -497,6 +523,11 @@ mod tests {
         assert!(!expired_at(&lease, 1010));
         assert!(expired_at(&lease, 1000 + 86400));
         assert!(lease.payload().contains("odnowienie=10\n"));
+
+        // po nieudanej próbie: połowa czasu do końca, min. 60 s
+        assert_eq!(retry_at(&lease, 1000 + 43200), 1000 + 43200 + 21600);
+        assert_eq!(retry_at(&lease, 1000 + 86300), 1000 + 86300 + RETRY_MIN_SECS);
+        assert_eq!(retry_at(&lease, 1000 + 90000), 1000 + 90000 + RETRY_MIN_SECS, "po wygaśnięciu");
     }
 
     #[test]
