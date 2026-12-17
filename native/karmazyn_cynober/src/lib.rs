@@ -282,16 +282,10 @@ pub(crate) fn env_nonempty(k: &str) -> Option<String> {
     std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
 
-/// `cynober_paths.data_home()`.
+/// `cynober_paths.data_home()` — ta sama reguła co klucz główny i świat
+/// (`karmazyn_kafd::cipher::data_home`, z nadpisaniem hosta `set_data_home`).
 pub fn data_home() -> PathBuf {
-    if let Some(d) = env_nonempty("CYNOBER_DATA_HOME") {
-        return PathBuf::from(d);
-    }
-    if let Some(l) = env_nonempty("LOCALAPPDATA") {
-        return PathBuf::from(l).join("Cynober");
-    }
-    let home = env_nonempty("HOME").or_else(|| env_nonempty("USERPROFILE")).unwrap_or_else(|| "/".into());
-    PathBuf::from(home).join(".local").join("share").join("cynober")
+    karmazyn_kafd::cipher::data_home()
 }
 
 /// PSK i profil HSS z aktywnego profilu `client.json` (jak

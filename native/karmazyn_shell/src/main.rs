@@ -100,6 +100,8 @@ fn main() {
     // cokolwiek je przeczyta (`klucz`, limity gościa) i zanim powstanie
     // jakikolwiek wątek (`unsetenv` przy żywych wątkach to wyścig w libc).
     let protection = security::apply();
+    // hasło testowe z linii jądra: zdjęte ze środowiska, zanim powstaną wątki
+    klucz::capture_env_passphrase();
     // PID 1: ekran i serial, zanim cokolwiek się wypisze
     let console_line = is_pid1().then(console::setup);
     if matches!(console_line, Some(Ok(_))) {

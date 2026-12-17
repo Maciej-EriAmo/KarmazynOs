@@ -20,11 +20,22 @@ const TRIES: usize = 3;
 /// Minimum dla hasła wpisanego z klawiatury.
 const MIN_LEN: usize = 8;
 
-/// Hasło z linii jądra (tylko testy). Zdejmowane ze środowiska po odczycie.
-fn env_passphrase() -> Option<String> {
+/// Hasło z linii jądra, zdjęte ze środowiska przez `capture_env_passphrase`.
+static ENV_PASSPHRASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// PID 1 na samym starcie (po `security::apply`, przed wątkami konsoli):
+/// czyta `KARMAZYN_PASSPHRASE` (tylko testy) i zdejmuje je ze środowiska,
+/// żeby hasło nie leżało tam do końca sesji. `remove_var` przy żywych
+/// wątkach byłby wyścigiem w libc, dlatego tu, a nie przy odblokowaniu.
+pub fn capture_env_passphrase() {
     let v = std::env::var("KARMAZYN_PASSPHRASE").ok().filter(|v| !v.is_empty());
     std::env::remove_var("KARMAZYN_PASSPHRASE");
-    v
+    *ENV_PASSPHRASE.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// Hasło z linii jądra, raz (pierwsze odblokowanie je zabiera).
+fn env_passphrase() -> Option<String> {
+    ENV_PASSPHRASE.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 fn wipe(s: String) {

@@ -426,8 +426,10 @@ pub fn attach_device(device: &str, allow_format: bool) -> (Option<Storage>, Resu
         }
         note = ", sformatowano".into();
     }
+    // jawne CYNOBER_DATA_HOME wygrywa; inaczej katalog na dysku — przez
+    // nadpisanie w procesie, nie `setenv` (wątki konsoli już działają)
     if std::env::var_os("CYNOBER_DATA_HOME").is_none() {
-        std::env::set_var("CYNOBER_DATA_HOME", target.join("cynober"));
+        karmazyn_kafd::cipher::set_data_home(target.join("cynober"));
     }
     let storage = Storage::new(world_in_data_home(), Some(device.to_string()));
     (Some(storage), Ok(format!("{device} ext4 → {DATA_MOUNT}{note}")))
