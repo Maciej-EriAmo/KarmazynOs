@@ -9,7 +9,12 @@
 # Cynober-Secure-1.3: serwer podpisuje się kluczem węzła, płyta go przypina.
 # PSK i profil HSS nie są na linii jądra (plik: /data/cynober/client.json).
 # Ta bramka nie podkłada dysku, więc tunel zostaje ECDH.
+# -Dhcp: jądro i initramfs z out/ (bez GRUB-a), linia jądra z grub.cfg bez
+#   KARMAZYN_IP/GW/DISK, z KARMAZYN_NET=dhcp — adres daje DHCP QEMU (slirp).
+#   Kolejka: net · net dhcp pokaż · db connect · db close · net down · net up
+#   (znowu DHCP) · net dhcp · net status · db connect (już przypięty).
 # Exit 0 = pass, 1 = fail, 2 = brak qemu, ISO, Pythona albo DBase.
+param([switch]$Dhcp)
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $iso = Join-Path $Repo "out\KarmazynOS.iso"
@@ -44,19 +49,30 @@ $psi.Environment["PYTHONIOENCODING"] = "utf-8"
 $srv = [Diagnostics.Process]::Start($psi)
 $srvOut = $srv.StandardOutput.ReadToEndAsync()
 
+$boot = @("-boot", "d", "-cdrom", $iso)
+if ($Dhcp) {
+    $kernel = Join-Path $Repo "out\linux-iso-root\boot\vmlinuz"
+    $initrd = Join-Path $Repo "out\linux-iso-root\boot\initramfs.cpio"
+    if (-not (Test-Path $kernel) -or -not (Test-Path $initrd)) { Write-Host "Brak $kernel / $initrd"; exit 2 }
+    $grubLine = (Get-Content (Join-Path $Repo "boot\linux\grub.cfg") | Where-Object { $_ -match '^\s*linux\s+/boot/vmlinuz' }) -replace '^\s*linux\s+/boot/vmlinuz\s*', ''
+    $append = (($grubLine -split '\s+') | Where-Object { $_ -and $_ -notmatch '^KARMAZYN_(IP|GW|DISK)=' }) -join ' '
+    $append += " KARMAZYN_NET=dhcp"
+    $boot = @("-kernel", $kernel, "-initrd", $initrd, "-append", "`"$append`"")
+}
 $args = @(
-    "-machine", "pc,accel=tcg", "-m", "256", "-boot", "d", "-cdrom", $iso,
+    "-machine", "pc,accel=tcg", "-m", "256") + $boot + @(
     "-no-reboot", "-display", "none", "-vga", "none",
     "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
     "-chardev", "socket,id=ser,host=127.0.0.1,port=${serPort},server=on,wait=off",
     "-serial", "chardev:ser"
 )
 $proc = Start-Process -FilePath $qemu -ArgumentList $args -PassThru -NoNewWindow
-$cmds = @("db connect 10.0.2.2 $dbPort", "db ZDROWIE", "db info", "db kim", "db znane",
+$cmds = if ($Dhcp) { @("net", "net dhcp pokaż", "db connect 10.0.2.2 $dbPort", "db close",
+    "net down", "net up", "net dhcp", "net status", "db connect 10.0.2.2 $dbPort") } else { @("db connect 10.0.2.2 $dbPort", "db ZDROWIE", "db info", "db kim", "db znane",
     "db close", "db connect 10.0.2.2 $dbPort", "db LISTA ŚWIATÓW",
     "db zapomnij 10.0.2.2:$dbPort", "db znane",
     "net", "net down", "net status", "db connect 10.0.2.2 $dbPort",
-    "net up", "net status", "db connect 10.0.2.2 $dbPort")
+    "net up", "net status", "db connect 10.0.2.2 $dbPort") }
 $text = ""
 $client = $null
 try {
@@ -102,7 +118,17 @@ try {
 $k = $text.IndexOf("Run /init")
 Write-Host $(if ($k -ge 0) { $text.Substring($k) } else { $text })
 $kcmd = [regex]::Match($text, 'Kernel command line: ([^\r\n]+)').Groups[1].Value
-$checks = [ordered]@{
+$checks = if ($Dhcp) { [ordered]@{
+    'net eth0 z DHCP'   = $text -match 'net — eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2 \(dhcp 10\.0\.2\.2, dzierżawa \d+ s\)'
+    'net status'        = $text -match 'net eth0 stan=włączony łącze=tak adres=10\.0\.2\.15/24 gw=10\.0\.2\.2 mac=52:54:00:12:34:56'
+    'dzierżawa w świecie' = $text -match 'iface=eth0\s+adres=10\.0\.2\.15/24\s+brama=10\.0\.2\.2\s+dns=10\.0\.2\.3'
+    'tunel (tofu)'      = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(tofu\)"
+    'net down'          = $text -match 'net down: eth0 wyłączony'
+    'net up = DHCP'     = $text -match 'net up: eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2 \(dhcp 10\.0\.2\.2'
+    'net dhcp'          = $text -match 'net dhcp: eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2 \(dhcp 10\.0\.2\.2'
+    'db po DHCP'        = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(znany\)"
+    'bez KARMAZYN_IP'   = [bool]($kcmd -and $kcmd -notmatch 'KARMAZYN_IP' -and $kcmd -match 'KARMAZYN_NET=dhcp')
+} } else { [ordered]@{
     'net eth0'          = $text -match 'net — eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2'
     'pytanie TOFU'      = $text -match '\[Φ-ID\] Nieznany serwer 10\.0\.2\.2'
     'tunel (tofu)'      = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(tofu\)"
@@ -120,10 +146,11 @@ $checks = [ordered]@{
     'db po net up'      = ([regex]::Matches($text, "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(tofu\)")).Count -ge 2
     'linia jądra'       = [bool]$kcmd
     'sekret poza linią' = [bool]($kcmd -and $kcmd -notmatch 'KARM_PSK' -and $kcmd -notmatch 'KARM_HSS_PROFILE')
-}
+} }
 $checks.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object { Write-Host "BRAK: $($_.Key)" }
 Remove-Item $srvHome -Recurse -Force -ErrorAction SilentlyContinue
-if (-not ($checks.Values -contains $false)) { Write-Host "LINUX NET PASS"; exit 0 }
+$tag = if ($Dhcp) { "LINUX NET DHCP" } else { "LINUX NET" }
+if (-not ($checks.Values -contains $false)) { Write-Host "$tag PASS"; exit 0 }
 Write-Host "serwer DBase:"; Write-Host (($srvOut.Result -split "`n") | Select-Object -Last 8)
-Write-Host "LINUX NET FAIL"
+Write-Host "$tag FAIL"
 exit 1

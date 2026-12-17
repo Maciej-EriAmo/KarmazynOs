@@ -3,13 +3,16 @@
 //! Konfiguracja z linii poleceń jądra (trafia do środowiska procesu 1):
 //! `KARMAZYN_IP=<adres>/<prefiks>`, `KARMAZYN_GW=<brama>`,
 //! `KARMAZYN_NET_IF=<interfejs>` (domyślnie `eth0`). Bez `KARMAZYN_IP`
-//! sieć zostaje wyłączona — nie zgadujemy adresów.
+//! sieć zostaje wyłączona — nie zgadujemy adresów. `KARMAZYN_NET=dhcp`:
+//! adres z DHCP (`dhcp.rs`) zamiast `KARMAZYN_IP`; `KARMAZYN_NET=off`:
+//! sieć wyłączona mimo `KARMAZYN_IP`.
 //!
 //! Sterownik (np. `virtio_net`) ładuje `disk::prepare` razem z innymi
 //! modułami z `/lib/modules`.
 //!
 //! Polecenie `net` w shellu: `net` / `net status` (stan interfejsów),
-//! `net down [iface]`, `net up [iface]` (znowu adres z `KARMAZYN_IP`).
+//! `net down [iface]`, `net up [iface]` (znowu adres z `KARMAZYN_IP` albo
+//! DHCP, gdy `KARMAZYN_NET=dhcp`), `net dhcp [iface]`.
 //! Bez `/proc`: interfejsy z `if_nameindex`, stan z ioctl. Brama to trasa
 //! domyślna ustawiona przez ten shell — jądro kasuje ją razem z `down`.
 
@@ -92,6 +95,24 @@ pub struct Config {
     pub mask: Ipv4Addr,
     pub prefix: u8,
     pub gw: Option<Ipv4Addr>,
+}
+
+/// Jak PID 1 nadaje adres.
+pub enum Mode {
+    Off,
+    Static(Config),
+    Dhcp(String),
+}
+
+/// `KARMAZYN_NET` (`dhcp` / `static` / `off`, puste = `static`) + `KARMAZYN_IP`.
+pub fn mode_from_env() -> Result<Mode, String> {
+    let net = std::env::var("KARMAZYN_NET").unwrap_or_default();
+    match net.trim().to_ascii_lowercase().as_str() {
+        "dhcp" => Ok(Mode::Dhcp(default_iface())),
+        "off" | "none" => Ok(Mode::Off),
+        "" | "static" => Ok(config_from_env()?.map_or(Mode::Off, Mode::Static)),
+        other => Err(format!("KARMAZYN_NET {other:?}: dhcp | static | off")),
+    }
 }
 
 pub fn config_from_env() -> Result<Option<Config>, String> {
@@ -267,8 +288,9 @@ mod sys {
         rt.rt_flags = (libc::RTF_UP | libc::RTF_GATEWAY) as _;
         let p = &mut rt as *mut libc::rtentry as *mut u8;
         match ioctl(&s, libc::SIOCADDRT as _, p, "trasa domyślna") {
-            // trasa już jest (ponowne `net up`)
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => Ok(()),
+            // trasa już jest (ponowne `net up` / `net dhcp`); `ioctl` opakowuje
+            // błąd, więc `raw_os_error` znika — zostaje rodzaj
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             r => r,
         }
     }
@@ -278,25 +300,61 @@ mod sys {
 /// interfejsu (sterownik ładuje się chwilę). Zwraca opis do linii startowej.
 #[cfg(target_os = "linux")]
 pub fn bring_up(cfg: &Config) -> Result<String, String> {
+    wait_iface(&cfg.iface)?;
+    apply(&cfg.iface, cfg.ip, cfg.mask, cfg.gw)?;
+    let mut line = format!("{} {}/{}", cfg.iface, cfg.ip, cfg.prefix);
+    if let Some(gw) = cfg.gw {
+        line.push_str(&format!(" gw {gw}"));
+    }
+    Ok(line)
+}
+
+/// Podnosi `lo` i czeka do 3 s na `iface` (sterownik ładuje się chwilę).
+#[cfg(target_os = "linux")]
+fn wait_iface(iface: &str) -> Result<(), String> {
     use std::time::{Duration, Instant};
     let _ = sys::set_addr("lo", Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0));
     let _ = sys::up("lo");
     let end = Instant::now() + Duration::from_secs(3);
-    while !sys::exists(&cfg.iface) {
+    while !sys::exists(iface) {
         if Instant::now() > end {
-            return Err(format!("{}: brak interfejsu (sterownik?)", cfg.iface));
+            return Err(format!("{iface}: brak interfejsu (sterownik?)"));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    sys::set_addr(&cfg.iface, cfg.ip, cfg.mask).map_err(|e| e.to_string())?;
-    sys::up(&cfg.iface).map_err(|e| e.to_string())?;
-    let mut line = format!("{} {}/{}", cfg.iface, cfg.ip, cfg.prefix);
-    if let Some(gw) = cfg.gw {
+    Ok(())
+}
+
+/// Adres, maska, `up` i trasa domyślna przez `gw`.
+#[cfg(target_os = "linux")]
+fn apply(iface: &str, ip: Ipv4Addr, mask: Ipv4Addr, gw: Option<Ipv4Addr>) -> Result<(), String> {
+    sys::set_addr(iface, ip, mask).map_err(|e| e.to_string())?;
+    sys::up(iface).map_err(|e| e.to_string())?;
+    if let Some(gw) = gw {
         sys::default_route(gw).map_err(|e| e.to_string())?;
-        *GATEWAY.lock().unwrap_or_else(|e| e.into_inner()) = Some((cfg.iface.clone(), gw));
-        line.push_str(&format!(" gw {gw}"));
+        *GATEWAY.lock().unwrap_or_else(|e| e.into_inner()) = Some((iface.to_string(), gw));
     }
-    Ok(line)
+    Ok(())
+}
+
+/// DHCP na `iface`: podnosi go, bierze dzierżawę i nadaje adres.
+#[cfg(target_os = "linux")]
+pub fn dhcp(iface: &str) -> Result<crate::dhcp::Lease, String> {
+    wait_iface(iface)?;
+    sys::up(iface).map_err(|e| e.to_string())?;
+    let mac = sys::info(iface)
+        .map_err(|e| e.to_string())?
+        .mac
+        .filter(|m| m.iter().any(|b| *b != 0))
+        .ok_or_else(|| format!("{iface}: brak adresu MAC"))?;
+    let lease = crate::dhcp::acquire(iface, mac)?;
+    apply(iface, lease.ip, lease.mask, lease.gw)?;
+    Ok(lease)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn dhcp(_iface: &str) -> Result<crate::dhcp::Lease, String> {
+    Err("sieć z shella tylko na Linuksie (płyta)".into())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -340,22 +398,27 @@ pub fn down(iface: &str) -> Result<String, String> {
     Ok(format!("{iface} wyłączony"))
 }
 
-/// `net up [iface]`: `lo` = 127.0.0.1/8, inny tylko interfejs z
-/// `KARMAZYN_IP` (nie zgadujemy adresów).
+/// `net up [iface]`: `lo` = 127.0.0.1/8; inny interfejs tylko ten z
+/// `KARMAZYN_IP` (nie zgadujemy adresów). Tryb DHCP zwraca `Ok(None)` —
+/// dzierżawę bierze wołający (`net dhcp`), bo zapisuje ją w Store.
 #[cfg(target_os = "linux")]
-pub fn up(iface: Option<&str>) -> Result<String, String> {
+pub fn up(iface: Option<&str>) -> Result<Option<String>, String> {
     if iface == Some("lo") {
         sys::set_addr("lo", Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0)).map_err(|e| e.to_string())?;
         sys::up("lo").map_err(|e| e.to_string())?;
-        return Ok("lo 127.0.0.1/8".into());
+        return Ok(Some("lo 127.0.0.1/8".into()));
     }
-    let cfg = config_from_env()?.ok_or("brak KARMAZYN_IP — nie ma adresu do nadania")?;
+    let cfg = match mode_from_env()? {
+        Mode::Dhcp(_) => return Ok(None),
+        Mode::Static(c) => c,
+        Mode::Off => return Err("brak KARMAZYN_IP (ani KARMAZYN_NET=dhcp) — nie ma adresu do nadania".into()),
+    };
     if let Some(i) = iface {
         if i != cfg.iface {
             return Err(format!("{i}: KARMAZYN_IP dotyczy {}", cfg.iface));
         }
     }
-    bring_up(&cfg)
+    bring_up(&cfg).map(Some)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -369,7 +432,7 @@ pub fn down(_iface: &str) -> Result<String, String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn up(_iface: Option<&str>) -> Result<String, String> {
+pub fn up(_iface: Option<&str>) -> Result<Option<String>, String> {
     Err("sieć z shella tylko na Linuksie (płyta)".into())
 }
 
