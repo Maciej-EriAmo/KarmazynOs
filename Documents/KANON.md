@@ -292,6 +292,7 @@ python -m unittest discover -s testy -p "test_*.py" -q
 | Minister kcc | `toolchain/kcc/README.md` |
 | Arch runtime monorepo | `ARCHITECTURE.md` §5, `runtime_pl.md` |
 | Kontynuacja sesji | `SESSION_CONTINUE.md` |
+| Bezpieczeństwo płyty (zasady, tryb ścisły, reguły dla zmian) | `SECURITY_POLICY.md`, `native/karmazyn_shell/src/security.rs` |
 | Testy Python | `testy/` (`testy/README.md`) |
 | **Ten filtr** | **`KANON.md`** (tu) |
 

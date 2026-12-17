@@ -17,6 +17,9 @@
 //! nie wcześniej niż po połowie czasu do końca dzierżawy, minimum 60 s
 //! (RFC 2131 4.4.5). Nieudana próba nie grzeje servitora: zasypia.
 
+// wymiana działa tylko na płycie (Linux); na hoście zostają testy pakietów
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use karmazyn_substrate::{AtomId, BubbleId, Store, T_INIT};
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
@@ -39,7 +42,6 @@ pub const DISCOVER: u8 = 1;
 pub const OFFER: u8 = 2;
 pub const REQUEST: u8 = 3;
 pub const ACK: u8 = 5;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const NAK: u8 = 6;
 
 /// Pola odpowiedzi serwera, które nas obchodzą.
@@ -227,12 +229,10 @@ fn renew_secs(ack: &Reply, override_secs: Option<u32>) -> u32 {
     ack.renew_secs.filter(|t| *t > 0 && *t < lease).unwrap_or(lease / 2)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn t1_override() -> Option<u32> {
     std::env::var("KARMAZYN_DHCP_T1").ok()?.trim().parse().ok().filter(|t| *t > 0)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn lease_from(iface: &str, ack: &Reply, server: Ipv4Addr, since: u64) -> Lease {
     lease_with(iface, ack, server, since, t1_override())
 }
@@ -251,7 +251,6 @@ fn lease_with(iface: &str, ack: &Reply, server: Ipv4Addr, since: u64, t1: Option
     }
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn set_session(lease: &Lease) {
     *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease.clone());
     *RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -265,7 +264,6 @@ pub fn retry_at(lease: &Lease, now: u64) -> u64 {
 }
 
 /// Nieudane odnowienie: wstrzymuje budzenie do `retry_at`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn note_failure(lease: &Lease, now: u64) {
     *RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(retry_at(lease, now));
 }
