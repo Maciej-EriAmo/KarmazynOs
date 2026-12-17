@@ -137,6 +137,9 @@ fn main() {
     // Ziarno wchodzi do świata tylko na płycie (PID 1). Na hoście shell
     // zostaje operatorem: batch stage2 liczy bąble i id atomów od zera.
     let tools = if is_pid1() { absorb_seeds(&app) } else { None };
+    if is_pid1() {
+        install_net_host(&app);
+    }
     let net_line = if is_pid1() { open_net(&app) } else { None };
     let args: Vec<String> = env::args().skip(1).collect();
 
@@ -440,6 +443,10 @@ fn run_epochs(app: &App, n: u32, echo: bool) {
     for _ in 0..n {
         app.store.tick();
         app.lua.add_epoch(1);
+        // zdarzenie nośnika (T1 dzierżawy) działa przez T: budzi, nie woła
+        if dhcp::due() {
+            servitor::wake_if_asleep(&app.store, DHCP_SERVITOR);
+        }
         for (name, note) in servitor::step(&app.store, &app.lua) {
             if echo {
                 println!("servitor {name}: {note}");
@@ -695,10 +702,36 @@ fn open_net(app: &App) -> Option<Result<String, String>> {
 }
 
 /// DHCP na `iface`; dzierżawa idzie do świata (atom `dhcp` w korzeniu `net`).
+/// Servitor `dhcp` (bąbel kodu z ziarna) wchodzi w zasięg: odnowi dzierżawę po T1.
 fn take_lease(app: &App, iface: &str) -> Result<String, String> {
     let lease = net::dhcp(iface)?;
     dhcp::record(&app.store, &lease);
-    Ok(lease.line())
+    let mut line = lease.line();
+    if lease.renew_secs > 0 && app.lua.code_src(&app.store, DHCP_SERVITOR).is_some() {
+        match servitor::up(&app.store, &app.lua, DHCP_SERVITOR) {
+            Ok(_) => line.push_str(&format!(", odnowienie po {} s", lease.renew_secs)),
+            Err(e) => line.push_str(&format!(", bez odnowienia: {e}")),
+        }
+    }
+    Ok(line)
+}
+
+const DHCP_SERVITOR: &str = "dhcp";
+
+/// `karmazyn.net.odnow()` dla servitora `dhcp`: `nil` przed T1, napis po
+/// odnowieniu (dzierżawa zapisana w świecie), błąd Lua, gdy serwer milczy.
+fn install_net_host(app: &App) {
+    let store = app.store.clone();
+    let res = app.lua.host_fn("net", "odnow", move || {
+        let Some((lease, way)) = net::renew()? else {
+            return Ok(None);
+        };
+        dhcp::record(&store, &lease);
+        Ok(Some(format!("odnowiona ({way}) {}", lease.line())))
+    });
+    if let Err(e) = res {
+        eprintln!("karmazyn.net.odnow: {e}");
+    }
 }
 
 /// `net` / `net status` · `net down [iface]` · `net up [iface]` · `net dhcp [iface]`.
@@ -2136,7 +2169,8 @@ fn print_help() {
   net down [iface]              wyłącza interfejs (domyślnie KARMAZYN_NET_IF / eth0)
   net up [iface]                znowu adres z KARMAZYN_IP/KARMAZYN_GW (lo: 127.0.0.1/8);
                                 z KARMAZYN_NET=dhcp — dzierżawa DHCP
-  net dhcp [iface]              adres, maska, brama z DHCP; dzierżawa = atom dhcp w bąblu net
+  net dhcp [iface]              adres, maska, brama z DHCP; dzierżawa = atom dhcp w bąblu net;
+                                servitor dhcp odnawia ją po T1 (karmazyn.net.odnow)
   net dhcp pokaż                dzierżawa zapisana w świecie
   db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
                                 PSK, profil HSS, server_pk: /data/cynober/client.json

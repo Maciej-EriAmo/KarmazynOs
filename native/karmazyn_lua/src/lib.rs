@@ -21,7 +21,7 @@ use std::time::Duration;
 use karmazyn_substrate::{
     state_for_t, AtomId, BubbleId, Store, T_HOT, T_INIT, T_MAX, T_TOMB, T_WARM,
 };
-use mlua::{ffi, ChunkMode, Function, Lua, MultiValue, Result as LuaResult, Value};
+use mlua::{ffi, ChunkMode, Function, Lua, MultiValue, Result as LuaResult, Table, Value};
 
 const HOST_API_VERSION: &str = "1.1.0";
 const GUEST_VERSION: &str = "Lua 5.4 (Karmazyn mlua)";
@@ -387,6 +387,31 @@ impl Evaluator {
             _ => None,
         };
         Ok((verdict, self.prints.borrow().clone()))
+    }
+
+    /// Funkcja hosta `karmazyn.<tbl>.<name>()`: bez argumentów; `Ok(None)` =
+    /// `nil`, `Ok(Some(s))` = napis, `Err(e)` = błąd Lua. Prymityw nośnika dla
+    /// servitora (np. odnowienie dzierżawy DHCP) — decyzja zostaje w gościu.
+    pub fn host_fn(
+        &self,
+        tbl: &str,
+        name: &str,
+        f: impl Fn() -> Result<Option<String>, String> + 'static,
+    ) -> Result<(), String> {
+        let k: Table = self.lua.globals().get("karmazyn").map_err(|e| e.to_string())?;
+        let sub: Table = match k.get::<Value>(tbl).map_err(|e| e.to_string())? {
+            Value::Table(t) => t,
+            _ => {
+                let t = self.lua.create_table().map_err(|e| e.to_string())?;
+                k.set(tbl, t.clone()).map_err(|e| e.to_string())?;
+                t
+            }
+        };
+        let func = self
+            .lua
+            .create_function(move |_, ()| f().map_err(mlua::Error::RuntimeError))
+            .map_err(|e| e.to_string())?;
+        sub.set(name, func).map_err(|e| e.to_string())
     }
 
     /// Etykiety bąbli kodu, posortowane, bez powtórzeń.
@@ -1920,6 +1945,35 @@ mod tests {
     use super::*;
     use std::env;
     use std::fs;
+
+    #[test]
+    fn host_fn_in_karmazyn_table() {
+        let store = Store::new(true);
+        let ev = Evaluator::new(&store);
+        let n = Rc::new(Cell::new(0));
+        let n2 = n.clone();
+        ev.host_fn("net", "odnow", move || {
+            n2.set(n2.get() + 1);
+            match n2.get() {
+                1 => Ok(None),
+                2 => Ok(Some("odnowiona".into())),
+                _ => Err("brak serwera".into()),
+            }
+        })
+        .unwrap();
+        assert_eq!(ev.eval_line(&store, "return karmazyn.net.odnow()"), "nil");
+        assert_eq!(ev.eval_line(&store, "return karmazyn.net.odnow()"), "odnowiona");
+        let (ok, msg) = (
+            ev.eval_line(&store, "local ok, e = pcall(karmazyn.net.odnow) return ok"),
+            ev.eval_line(&store, "local ok, e = pcall(karmazyn.net.odnow) return e"),
+        );
+        assert_eq!(ok, "false");
+        assert!(msg.contains("brak serwera"), "{msg}");
+        // istniejąca podtabela zostaje, inne pola nietknięte
+        ev.host_fn("code", "x", || Ok(None)).unwrap();
+        assert_eq!(ev.eval_line(&store, "return type(karmazyn.code.wake)"), "function");
+        assert_eq!(n.get(), 4);
+    }
 
     fn guest() -> (Store, Evaluator) {
         let store = Store::new(true);

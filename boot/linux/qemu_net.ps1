@@ -12,7 +12,10 @@
 # -Dhcp: jądro i initramfs z out/ (bez GRUB-a), linia jądra z grub.cfg bez
 #   KARMAZYN_IP/GW/DISK, z KARMAZYN_NET=dhcp — adres daje DHCP QEMU (slirp).
 #   Kolejka: net · net dhcp pokaż · db connect · db close · net down · net up
-#   (znowu DHCP) · net dhcp · net status · db connect (już przypięty).
+#   (znowu DHCP) · net dhcp · net status · db connect (już przypięty)
+#   · czekanie · servitor · dziennik · net dhcp pokaż. KARMAZYN_DHCP_T1=6:
+#   po 6 s PID 1 budzi servitor dhcp, który odnawia dzierżawę (RENEWING).
+# Element kolejki `@wait N` czeka N s bez wysyłania.
 # Exit 0 = pass, 1 = fail, 2 = brak qemu, ISO, Pythona albo DBase.
 param([switch]$Dhcp)
 $ErrorActionPreference = "Stop"
@@ -56,7 +59,7 @@ if ($Dhcp) {
     if (-not (Test-Path $kernel) -or -not (Test-Path $initrd)) { Write-Host "Brak $kernel / $initrd"; exit 2 }
     $grubLine = (Get-Content (Join-Path $Repo "boot\linux\grub.cfg") | Where-Object { $_ -match '^\s*linux\s+/boot/vmlinuz' }) -replace '^\s*linux\s+/boot/vmlinuz\s*', ''
     $append = (($grubLine -split '\s+') | Where-Object { $_ -and $_ -notmatch '^KARMAZYN_(IP|GW|DISK)=' }) -join ' '
-    $append += " KARMAZYN_NET=dhcp"
+    $append += " KARMAZYN_NET=dhcp KARMAZYN_DHCP_T1=6"
     $boot = @("-kernel", $kernel, "-initrd", $initrd, "-append", "`"$append`"")
 }
 $args = @(
@@ -68,7 +71,8 @@ $args = @(
 )
 $proc = Start-Process -FilePath $qemu -ArgumentList $args -PassThru -NoNewWindow
 $cmds = if ($Dhcp) { @("net", "net dhcp pokaż", "db connect 10.0.2.2 $dbPort", "db close",
-    "net down", "net up", "net dhcp", "net status", "db connect 10.0.2.2 $dbPort") } else { @("db connect 10.0.2.2 $dbPort", "db ZDROWIE", "db info", "db kim", "db znane",
+    "net down", "net up", "net dhcp", "net status", "db connect 10.0.2.2 $dbPort",
+    "@wait 16", "servitor", "dziennik 60", "net dhcp pokaż") } else { @("db connect 10.0.2.2 $dbPort", "db ZDROWIE", "db info", "db kim", "db znane",
     "db close", "db connect 10.0.2.2 $dbPort", "db LISTA ŚWIATÓW",
     "db zapomnij 10.0.2.2:$dbPort", "db znane",
     "net", "net down", "net status", "db connect 10.0.2.2 $dbPort",
@@ -84,8 +88,8 @@ try {
     $buf = New-Object byte[] 8192
     $chars = New-Object char[] 8192
     $dec = [Text.Encoding]::UTF8.GetDecoder()
-    $end = (Get-Date).AddSeconds(120)
-    $i = 0; $seen = 0; $done = $null; $answered = 0
+    $end = (Get-Date).AddSeconds(180)
+    $i = 0; $seen = 0; $done = $null; $answered = 0; $ready = $false; $waitUntil = $null
     while ((Get-Date) -lt $end) {
         if ($stream.DataAvailable) {
             $n = $stream.Read($buf, 0, $buf.Length)
@@ -100,13 +104,14 @@ try {
             $stream.Write($p, 0, $p.Length)
         }
         $prompts = ([regex]::Matches($text, 'k\$ ')).Count
-        if ($prompts -gt $seen) {
-            $seen = $prompts
-            if ($i -lt $cmds.Count) {
-                $p = [Text.Encoding]::UTF8.GetBytes($cmds[$i] + "`n")
-                $stream.Write($p, 0, $p.Length); $i++
-            } elseif (-not $done) { $done = (Get-Date).AddSeconds(1) }
-        }
+        if ($prompts -gt $seen) { $seen = $prompts; $ready = $true }
+        if ($ready -and $i -lt $cmds.Count -and $cmds[$i] -match '^@wait (\d+)$') {
+            if (-not $waitUntil) { $waitUntil = (Get-Date).AddSeconds([int]$Matches[1]) }
+            if ((Get-Date) -ge $waitUntil) { $i++; $waitUntil = $null }
+        } elseif ($ready -and $i -lt $cmds.Count) {
+            $p = [Text.Encoding]::UTF8.GetBytes($cmds[$i] + "`n")
+            $stream.Write($p, 0, $p.Length); $i++; $ready = $false
+        } elseif ($ready -and -not $done) { $done = (Get-Date).AddSeconds(1) }
         if ($done -and (Get-Date) -gt $done) { break }
     }
 } finally {
@@ -128,6 +133,10 @@ $checks = if ($Dhcp) { [ordered]@{
     'net dhcp'          = $text -match 'net dhcp: eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2 \(dhcp 10\.0\.2\.2'
     'db po DHCP'        = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(znany\)"
     'bez KARMAZYN_IP'   = [bool]($kcmd -and $kcmd -notmatch 'KARMAZYN_IP' -and $kcmd -match 'KARMAZYN_NET=dhcp')
+    'servitor w zasięgu' = $text -match 'odnowienie po 6 s' -and $text -match '(?m)^\s+\S+\s+[\d.]+\s+dhcp\s*$'
+    'odnowiona RENEWING' = $text -match 'servitor:dhcp odnowiona \(RENEWING\) eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2'
+    'bez błędu odnowienia' = $text -notmatch 'servitor:dhcp (odnowienie nieudane|błąd)'
+    'zapis odnowienia'  = $text -match 'odnowienie=6\s+od=\d+'
 } } else { [ordered]@{
     'net eth0'          = $text -match 'net — eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2'
     'pytanie TOFU'      = $text -match '\[Φ-ID\] Nieznany serwer 10\.0\.2\.2'

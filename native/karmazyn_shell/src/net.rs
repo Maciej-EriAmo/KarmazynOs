@@ -349,12 +349,63 @@ pub fn dhcp(iface: &str) -> Result<crate::dhcp::Lease, String> {
         .ok_or_else(|| format!("{iface}: brak adresu MAC"))?;
     let lease = crate::dhcp::acquire(iface, mac)?;
     apply(iface, lease.ip, lease.mask, lease.gw)?;
+    crate::dhcp::set_session(&lease);
     Ok(lease)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn dhcp(_iface: &str) -> Result<crate::dhcp::Lease, String> {
     Err("sieć z shella tylko na Linuksie (płyta)".into())
+}
+
+/// Odnowienie dzierżawy tej sesji, gdy minęło T1. `Ok(None)` = nie ma czego
+/// odnawiać (brak dzierżawy DHCP albo jeszcze przed T1). `Ok(Some((dzierżawa,
+/// droga)))`: droga `RENEWING` (REQUEST do serwera) albo `DISCOVER` (serwer
+/// milczał albo odmówił — pełna wymiana).
+#[cfg(target_os = "linux")]
+pub fn renew() -> Result<Option<(crate::dhcp::Lease, &'static str)>, String> {
+    use crate::dhcp;
+    let Some(old) = dhcp::session() else {
+        return Ok(None);
+    };
+    let now = dhcp::now_secs();
+    if !dhcp::due() {
+        return Ok(None);
+    }
+    let res = renew_with(&old, now);
+    if res.is_err() {
+        dhcp::note_failure(&old, now);
+    }
+    res.map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn renew_with(old: &crate::dhcp::Lease, now: u64) -> Result<(crate::dhcp::Lease, &'static str), String> {
+    use crate::dhcp;
+    let fail = |e: String| {
+        if dhcp::expired_at(&old, now) {
+            format!("{e} (dzierżawa {} wygasła, adres zostaje)", old.ip)
+        } else {
+            e
+        }
+    };
+    let mac = sys::info(&old.iface)
+        .map_err(|e| e.to_string())?
+        .mac
+        .filter(|m| m.iter().any(|b| *b != 0))
+        .ok_or_else(|| format!("{}: brak adresu MAC", old.iface))?;
+    let (lease, way) = match dhcp::renew_exchange(old, mac).map_err(&fail)? {
+        Some(l) => (l, "RENEWING"),
+        None => (dhcp::acquire(&old.iface, mac).map_err(&fail)?, "DISCOVER"),
+    };
+    apply(&lease.iface, lease.ip, lease.mask, lease.gw).map_err(&fail)?;
+    dhcp::set_session(&lease);
+    Ok((lease, way))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn renew() -> Result<Option<(crate::dhcp::Lease, &'static str)>, String> {
+    Ok(None)
 }
 
 #[cfg(not(target_os = "linux"))]

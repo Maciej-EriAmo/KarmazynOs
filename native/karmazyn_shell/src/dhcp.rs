@@ -6,11 +6,29 @@
 //! przyjść rozgłoszeniem.
 //!
 //! Dzierżawa jest treścią świata: atom `dhcp` w bąblu-korzeniu `net`
-//! (payload: `klucz=wartość` w liniach). Odnowienie przed końcem dzierżawy
-//! jeszcze nie działa — `net dhcp` bierze dzierżawę od nowa.
+//! (payload: `klucz=wartość` w liniach).
+//!
+//! Odnowienie: dzierżawa tej sesji ma T1 (opcja 58, bez niej połowa
+//! dzierżawy; `KARMAZYN_DHCP_T1=<s>` nadpisuje — do bramek). Po T1 PID 1
+//! budzi servitor `dhcp` przez T; servitor woła `karmazyn.net.odnow()`:
+//! REQUEST z `ciaddr` unicastem do serwera (RENEWING), bez odpowiedzi albo
+//! z NAK — pełna wymiana od DISCOVER. Wymiana blokuje PID 1 (do kilkunastu
+//! sekund, gdy serwer milczy), więc po nieudanej próbie następna przychodzi
+//! nie wcześniej niż po połowie czasu do końca dzierżawy, minimum 60 s
+//! (RFC 2131 4.4.5). Nieudana próba nie grzeje servitora: zasypia.
 
 use karmazyn_substrate::{AtomId, BubbleId, Store, T_INIT};
 use std::net::Ipv4Addr;
+use std::sync::Mutex;
+
+/// Dzierżawa wzięta w tej sesji. Atom w świecie jest zapisem; odnawia się
+/// tylko to, co ta sesja dostała (stary atom z dysku nie budzi servitora).
+static SESSION: Mutex<Option<Lease>> = Mutex::new(None);
+/// Najwcześniejsza kolejna próba po nieudanym odnowieniu (czas uniksowy).
+static RETRY_AT: Mutex<Option<u64>> = Mutex::new(None);
+
+/// Minimalna przerwa między nieudanymi próbami (RFC 2131 4.4.5).
+pub const RETRY_MIN_SECS: u64 = 60;
 
 pub const LABEL: &str = "net";
 const LEASE_ATOM: &str = "dhcp";
@@ -34,6 +52,7 @@ pub struct Reply {
     pub router: Option<Ipv4Addr>,
     pub dns: Vec<Ipv4Addr>,
     pub lease_secs: Option<u32>,
+    pub renew_secs: Option<u32>,
 }
 
 /// Dzierżawa po ACK.
@@ -46,6 +65,8 @@ pub struct Lease {
     pub dns: Vec<Ipv4Addr>,
     pub server: Ipv4Addr,
     pub lease_secs: u32,
+    /// T1: po tylu sekundach od `since` odnawiamy. 0 = nie odnawiamy.
+    pub renew_secs: u32,
     /// Czas uniksowy otrzymania ACK.
     pub since: u64,
 }
@@ -68,7 +89,7 @@ impl Lease {
     pub fn payload(&self) -> String {
         let ip_list = |v: &[Ipv4Addr]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(",");
         format!(
-            "iface={}\nadres={}/{}\nbrama={}\ndns={}\nserwer={}\ndzierżawa={}\nod={}\n",
+            "iface={}\nadres={}/{}\nbrama={}\ndns={}\nserwer={}\ndzierżawa={}\nodnowienie={}\nod={}\n",
             self.iface,
             self.ip,
             self.prefix(),
@@ -76,6 +97,7 @@ impl Lease {
             ip_list(&self.dns),
             self.server,
             self.lease_secs,
+            self.renew_secs,
             self.since
         )
     }
@@ -83,12 +105,21 @@ impl Lease {
 
 /// Wspólny początek komunikatu klienta (BOOTREQUEST, Ethernet, flaga BROADCAST).
 fn header(xid: u32, mac: [u8; 6]) -> Vec<u8> {
+    header_from(xid, mac, None)
+}
+
+/// `ciaddr` = adres, który już mamy (RENEWING): bez flagi BROADCAST,
+/// odpowiedź przychodzi unicastem.
+fn header_from(xid: u32, mac: [u8; 6], ciaddr: Option<Ipv4Addr>) -> Vec<u8> {
     let mut p = vec![0u8; FIXED];
     p[0] = 1; // op: BOOTREQUEST
     p[1] = 1; // htype: Ethernet
     p[2] = 6; // hlen
     p[4..8].copy_from_slice(&xid.to_be_bytes());
-    p[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // BROADCAST
+    match ciaddr {
+        Some(ip) => p[12..16].copy_from_slice(&ip.octets()),
+        None => p[10..12].copy_from_slice(&0x8000u16.to_be_bytes()), // BROADCAST
+    }
     p[28..34].copy_from_slice(&mac);
     p.extend_from_slice(&MAGIC);
     p
@@ -98,8 +129,8 @@ fn finish(mut p: Vec<u8>, mac: [u8; 6]) -> Vec<u8> {
     // identyfikator klienta: typ 1 (Ethernet) + MAC
     p.extend_from_slice(&[61, 7, 1]);
     p.extend_from_slice(&mac);
-    // prośba o: maska, brama, DNS, czas dzierżawy, serwer
-    p.extend_from_slice(&[55, 5, 1, 3, 6, 51, 54]);
+    // prośba o: maska, brama, DNS, czas dzierżawy, serwer, T1
+    p.extend_from_slice(&[55, 6, 1, 3, 6, 51, 54, 58]);
     p.push(255);
     // minimalna długość komunikatu BOOTP: 300 B
     if p.len() < 300 {
@@ -124,6 +155,14 @@ pub fn request(xid: u32, mac: [u8; 6], ip: Ipv4Addr, server: Ipv4Addr) -> Vec<u8
     finish(p, mac)
 }
 
+/// REQUEST w stanie RENEWING (RFC 2131 4.3.2): `ciaddr` wypełnione, bez
+/// opcji 50 i 54.
+pub fn renew_request(xid: u32, mac: [u8; 6], ip: Ipv4Addr) -> Vec<u8> {
+    let mut p = header_from(xid, mac, Some(ip));
+    p.extend_from_slice(&[53, 1, REQUEST]);
+    finish(p, mac)
+}
+
 /// Odpowiedź serwera dla tego `xid` i tego MAC. `None` = cudzy albo zły pakiet.
 pub fn parse(buf: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
     if buf.len() < FIXED + 4 || buf[0] != 2 || buf[4..8] != xid.to_be_bytes() || buf[28..34] != mac {
@@ -141,6 +180,7 @@ pub fn parse(buf: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
         router: None,
         dns: Vec::new(),
         lease_secs: None,
+        renew_secs: None,
     };
     let mut i = FIXED + 4;
     while i < buf.len() {
@@ -161,6 +201,7 @@ pub fn parse(buf: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
             (6, l) if l >= 4 => r.dns = v.chunks_exact(4).map(ip4).collect(),
             (51, 4) => r.lease_secs = Some(u32::from_be_bytes([v[0], v[1], v[2], v[3]])),
             (54, 4) => r.server = Some(ip4(v)),
+            (58, 4) => r.renew_secs = Some(u32::from_be_bytes([v[0], v[1], v[2], v[3]])),
             _ => {}
         }
         i += 2 + len;
@@ -173,7 +214,30 @@ fn mask_or_default(r: &Reply) -> Ipv4Addr {
     r.mask.unwrap_or(Ipv4Addr::new(255, 255, 255, 0))
 }
 
+/// T1: `KARMAZYN_DHCP_T1` (bramki), opcja 58, połowa dzierżawy. Dzierżawa
+/// bez czasu (0) albo nieskończona (`u32::MAX`) — bez odnowienia.
+fn renew_secs(ack: &Reply, override_secs: Option<u32>) -> u32 {
+    let lease = ack.lease_secs.unwrap_or(0);
+    if let Some(t) = override_secs {
+        return t;
+    }
+    if lease == 0 || lease == u32::MAX {
+        return 0;
+    }
+    ack.renew_secs.filter(|t| *t > 0 && *t < lease).unwrap_or(lease / 2)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn t1_override() -> Option<u32> {
+    std::env::var("KARMAZYN_DHCP_T1").ok()?.trim().parse().ok().filter(|t| *t > 0)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn lease_from(iface: &str, ack: &Reply, server: Ipv4Addr, since: u64) -> Lease {
+    lease_with(iface, ack, server, since, t1_override())
+}
+
+fn lease_with(iface: &str, ack: &Reply, server: Ipv4Addr, since: u64, t1: Option<u32>) -> Lease {
     Lease {
         iface: iface.to_string(),
         ip: ack.yiaddr,
@@ -182,8 +246,59 @@ pub fn lease_from(iface: &str, ack: &Reply, server: Ipv4Addr, since: u64) -> Lea
         dns: ack.dns.clone(),
         server: ack.server.unwrap_or(server),
         lease_secs: ack.lease_secs.unwrap_or(0),
+        renew_secs: renew_secs(ack, t1),
         since,
     }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn set_session(lease: &Lease) {
+    *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease.clone());
+    *RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Kiedy następna próba po nieudanej w chwili `now`: połowa czasu do końca
+/// dzierżawy, nie mniej niż `RETRY_MIN_SECS` (także po wygaśnięciu).
+pub fn retry_at(lease: &Lease, now: u64) -> u64 {
+    let end = lease.since.saturating_add(lease.lease_secs as u64);
+    now + (end.saturating_sub(now) / 2).max(RETRY_MIN_SECS)
+}
+
+/// Nieudane odnowienie: wstrzymuje budzenie do `retry_at`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn note_failure(lease: &Lease, now: u64) {
+    *RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(retry_at(lease, now));
+}
+
+fn retry_allows(now: u64) -> bool {
+    RETRY_AT.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| now >= t)
+}
+
+pub fn session() -> Option<Lease> {
+    SESSION.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Czy dzierżawa tej sesji minęła T1 w chwili `now` (czas uniksowy).
+pub fn due_at(lease: &Lease, now: u64) -> bool {
+    lease.renew_secs > 0 && now >= lease.since.saturating_add(lease.renew_secs as u64)
+}
+
+/// Czy dzierżawa wygasła (po T1 nieodnowiona aż do końca).
+pub fn expired_at(lease: &Lease, now: u64) -> bool {
+    lease.lease_secs > 0 && now >= lease.since.saturating_add(lease.lease_secs as u64)
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Dzierżawa tej sesji jest po T1 i nie czekamy po nieudanej próbie.
+pub fn due() -> bool {
+    let now = now_secs();
+    session().is_some_and(|l| due_at(&l, now)) && retry_allows(now)
 }
 
 fn find_net_bubble(store: &Store) -> Option<BubbleId> {
@@ -337,6 +452,28 @@ pub fn acquire(iface: &str, mac: [u8; 6]) -> Result<Lease, String> {
     Err(format!("{iface}: brak potwierdzenia DHCP od {server}"))
 }
 
+/// RENEWING: REQUEST z `ciaddr` unicastem do serwera dzierżawy. `Ok(None)` =
+/// brak odpowiedzi albo NAK — wołający przechodzi do pełnej wymiany.
+#[cfg(target_os = "linux")]
+pub fn renew_exchange(lease: &Lease, mac: [u8; 6]) -> Result<Option<Lease>, String> {
+    use std::time::{Duration, Instant};
+    let s = socket(&lease.iface)?;
+    let xid = xid();
+    let to = (lease.server, 67u16);
+    for _ in 0..2 {
+        s.send_to(&renew_request(xid, mac, lease.ip), to)
+            .map_err(|e| format!("REQUEST (odnowienie): {e}"))?;
+        match wait(&s, xid, mac, ACK, Instant::now() + Duration::from_secs(2)) {
+            Some(r) if r.kind == ACK && r.yiaddr == lease.ip => {
+                return Ok(Some(lease_from(&lease.iface, &r, lease.server, now_secs())));
+            }
+            Some(_) => return Ok(None),
+            None => {}
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +499,35 @@ mod tests {
         p.extend_from_slice(&[6, 8, 10, 0, 2, 3, 1, 1, 1, 1]);
         p.push(255);
         p
+    }
+
+    #[test]
+    fn renewing_request_and_t1() {
+        let r = renew_request(9, MAC, Ipv4Addr::new(10, 0, 2, 15));
+        assert_eq!(&r[10..12], &[0, 0], "bez BROADCAST");
+        assert_eq!(&r[12..16], &[10, 0, 2, 15], "ciaddr");
+        assert_eq!(&r[FIXED + 4..FIXED + 7], &[53, 1, REQUEST]);
+        assert!(!r[FIXED + 7..].windows(2).any(|w| w == [50, 4] || w == [54, 4]), "bez opcji 50/54");
+
+        let mut ack = parse(&server_reply(ACK, 1), 1, MAC).unwrap();
+        assert_eq!(renew_secs(&ack, None), 43200, "bez opcji 58: połowa");
+        ack.renew_secs = Some(600);
+        assert_eq!(renew_secs(&ack, None), 600);
+        assert_eq!(renew_secs(&ack, Some(8)), 8, "nadpisanie z bramki");
+        ack.lease_secs = Some(u32::MAX);
+        assert_eq!(renew_secs(&ack, None), 0, "nieskończona: bez odnowienia");
+
+        let lease = lease_with("eth0", &parse(&server_reply(ACK, 1), 1, MAC).unwrap(), Ipv4Addr::UNSPECIFIED, 1000, Some(10));
+        assert!(!due_at(&lease, 1009));
+        assert!(due_at(&lease, 1010));
+        assert!(!expired_at(&lease, 1010));
+        assert!(expired_at(&lease, 1000 + 86400));
+        assert!(lease.payload().contains("odnowienie=10\n"));
+
+        // po nieudanej próbie: połowa czasu do końca, min. 60 s
+        assert_eq!(retry_at(&lease, 1000 + 43200), 1000 + 43200 + 21600);
+        assert_eq!(retry_at(&lease, 1000 + 86300), 1000 + 86300 + RETRY_MIN_SECS);
+        assert_eq!(retry_at(&lease, 1000 + 90000), 1000 + 90000 + RETRY_MIN_SECS, "po wygaśnięciu");
     }
 
     #[test]
@@ -391,7 +557,7 @@ mod tests {
         assert_eq!(r.router, Some(Ipv4Addr::new(10, 0, 2, 2)));
         assert_eq!(r.dns, vec![Ipv4Addr::new(10, 0, 2, 3), Ipv4Addr::new(1, 1, 1, 1)]);
         assert_eq!(r.lease_secs, Some(86400));
-        let lease = lease_from("eth0", &parse(&server_reply(ACK, 42), 42, MAC).unwrap(), Ipv4Addr::UNSPECIFIED, 1000);
+        let lease = lease_with("eth0", &parse(&server_reply(ACK, 42), 42, MAC).unwrap(), Ipv4Addr::UNSPECIFIED, 1000, None);
         assert_eq!(lease.line(), "eth0 10.0.2.15/24 gw 10.0.2.2 (dhcp 10.0.2.2, dzierżawa 86400 s)");
         assert!(lease.payload().contains("adres=10.0.2.15/24\nbrama=10.0.2.2\ndns=10.0.2.3,1.1.1.1\n"));
     }
@@ -417,7 +583,7 @@ mod tests {
         let store = Store::new(true);
         assert!(recorded(&store).is_none());
         assert!(find_net_bubble(&store).is_none(), "czytanie nie tworzy bąbla");
-        let mut lease = lease_from("eth0", &parse(&server_reply(ACK, 1), 1, MAC).unwrap(), Ipv4Addr::UNSPECIFIED, 5);
+        let mut lease = lease_with("eth0", &parse(&server_reply(ACK, 1), 1, MAC).unwrap(), Ipv4Addr::UNSPECIFIED, 5, None);
         record(&store, &lease);
         lease.since = 6;
         record(&store, &lease);
