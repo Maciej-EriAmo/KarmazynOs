@@ -4,6 +4,8 @@
 #   db connect 10.0.2.2 <port> (TOFU: odpowiedź „t”) · db ZDROWIE · db info · db kim
 #   · db znane · db close · db connect (już przypięty) · db LISTA ŚWIATÓW
 #   · db zapomnij 10.0.2.2:<port> (potwierdzenie „t”) · db znane
+#   · net · net down · net status · db connect (bez sieci: błąd) · net up
+#   · net status · db connect (znowu TOFU, bo zapomniany)
 # Cynober-Secure-1.3: serwer podpisuje się kluczem węzła, płyta go przypina.
 # PSK i profil HSS nie są na linii jądra (plik: /data/cynober/client.json).
 # Ta bramka nie podkłada dysku, więc tunel zostaje ECDH.
@@ -52,7 +54,9 @@ $args = @(
 $proc = Start-Process -FilePath $qemu -ArgumentList $args -PassThru -NoNewWindow
 $cmds = @("db connect 10.0.2.2 $dbPort", "db ZDROWIE", "db info", "db kim", "db znane",
     "db close", "db connect 10.0.2.2 $dbPort", "db LISTA ŚWIATÓW",
-    "db zapomnij 10.0.2.2:$dbPort", "db znane")
+    "db zapomnij 10.0.2.2:$dbPort", "db znane",
+    "net", "net down", "net status", "db connect 10.0.2.2 $dbPort",
+    "net up", "net status", "db connect 10.0.2.2 $dbPort")
 $text = ""
 $client = $null
 try {
@@ -109,6 +113,11 @@ $checks = [ordered]@{
     'drugie połączenie' = $text -match "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(znany\)"
     'LISTA ŚWIATÓW'     = $text -match '"action":"LIST_WORLDS"'
     'db zapomnij'       = $text -match 'db zapomnij: [0-9a-f]{32} zapomniany' -and $text -match 'db znane: brak przypiętych węzłów'
+    'net status'        = $text -match 'net eth0 stan=włączony łącze=tak adres=10\.0\.2\.15/24 gw=10\.0\.2\.2 mac=52:54:00:12:34:56 mtu=1500' -and $text -match 'net lo stan=włączony łącze=tak adres=127\.0\.0\.1/8'
+    'net down'          = $text -match 'net down: eth0 wyłączony' -and $text -match 'net eth0 stan=wyłączony łącze=nie adres=10\.0\.2\.15/24 mac='
+    'db bez sieci'      = $text -match "db: 10\.0\.2\.2:${dbPort}: "
+    'net up'            = $text -match 'net up: eth0 10\.0\.2\.15/24 gw 10\.0\.2\.2'
+    'db po net up'      = ([regex]::Matches($text, "db: 10\.0\.2\.2:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \(tofu\)")).Count -ge 2
     'linia jądra'       = [bool]$kcmd
     'sekret poza linią' = [bool]($kcmd -and $kcmd -notmatch 'KARM_PSK' -and $kcmd -notmatch 'KARM_HSS_PROFILE')
 }

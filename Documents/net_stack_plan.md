@@ -13,7 +13,7 @@
 | Sterownik `virtio_net` | `scripts/build_linux_shell.ps1` | DONE |
 | Cynober klient (TCP) | `native/karmazyn_cynober` | DONE |
 | `db connect / db <KQL>` | `main.rs` | DONE |
-| Polecenia zarządzania interfejsami w shellu | — | **BRAK** |
+| Polecenia zarządzania interfejsami w shellu | `net.rs`, `net_cmd` w `main.rs` | `net` / `net status` / `net down` / `net up` — DONE 2026-12-17 (bramka `qemu_net.ps1`); `net route`, `net ping` — BRAK |
 | DHCP | — | **BRAK** |
 | WiFi | — | **BRAK** |
 | Bluetooth | — | **BRAK** |
@@ -63,6 +63,8 @@ net ping <host>       # ICMP echo (opcjonalnie)
 ```
 
 Implementacja: `net.rs` + nowa gałąź `net_cmd()` w `main.rs` (jak `disk_cmd`).
+
+**Stan 2026-12-17:** `net` / `net status`, `net down [iface]`, `net up [iface]` zrobione. Na płycie nie ma `/proc`, więc lista interfejsów idzie z `if_nameindex`, stan z ioctl (`SIOCGIFFLAGS/ADDR/NETMASK/HWADDR/MTU`). `gw=` to trasa domyślna ustawiona przez ten shell (jądro kasuje ją razem z `down`) — nie odczyt tablicy routingu. `net up` nadaje tylko adres z `KARMAZYN_IP` (albo `lo`), nie zgaduje. `up`/`down` działają tylko w PID 1. Zostało: `net route` (netlink `RTM_GETROUTE`, bo bez `/proc`), `net ping`.
 
 ---
 

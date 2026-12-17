@@ -7,8 +7,70 @@
 //!
 //! Sterownik (np. `virtio_net`) ładuje `disk::prepare` razem z innymi
 //! modułami z `/lib/modules`.
+//!
+//! Polecenie `net` w shellu: `net` / `net status` (stan interfejsów),
+//! `net down [iface]`, `net up [iface]` (znowu adres z `KARMAZYN_IP`).
+//! Bez `/proc`: interfejsy z `if_nameindex`, stan z ioctl. Brama to trasa
+//! domyślna ustawiona przez ten shell — jądro kasuje ją razem z `down`.
 
 use std::net::Ipv4Addr;
+use std::sync::Mutex;
+
+/// Trasa domyślna ustawiona przez `bring_up`: (interfejs, brama).
+static GATEWAY: Mutex<Option<(String, Ipv4Addr)>> = Mutex::new(None);
+
+/// Interfejs z `KARMAZYN_NET_IF` (domyślnie `eth0`).
+pub fn default_iface() -> String {
+    std::env::var("KARMAZYN_NET_IF")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "eth0".into())
+}
+
+/// Stan jednego interfejsu, jak go widzi jądro.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IfaceInfo {
+    pub name: String,
+    pub up: bool,
+    /// `IFF_RUNNING`: sterownik zgłasza łącze.
+    pub link: bool,
+    pub addr: Option<(Ipv4Addr, u8)>,
+    pub mac: Option<[u8; 6]>,
+    pub mtu: Option<u32>,
+}
+
+/// Prefiks z maski (`255.255.255.0` → 24). Maska nieciągła = liczba jedynek.
+pub fn mask_prefix(mask: Ipv4Addr) -> u8 {
+    u32::from(mask).count_ones() as u8
+}
+
+/// Linia `net status` dla jednego interfejsu.
+pub fn format_iface(i: &IfaceInfo, gw: Option<Ipv4Addr>) -> String {
+    let mut l = format!(
+        "net {} stan={} łącze={}",
+        i.name,
+        if i.up { "włączony" } else { "wyłączony" },
+        if i.link { "tak" } else { "nie" }
+    );
+    match i.addr {
+        Some((ip, p)) => l.push_str(&format!(" adres={ip}/{p}")),
+        None => l.push_str(" adres=brak"),
+    }
+    if let Some(gw) = gw {
+        l.push_str(&format!(" gw={gw}"));
+    }
+    if let Some(m) = i.mac.filter(|m| m.iter().any(|b| *b != 0)) {
+        l.push_str(&format!(
+            " mac={:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            m[0], m[1], m[2], m[3], m[4], m[5]
+        ));
+    }
+    if let Some(mtu) = i.mtu {
+        l.push_str(&format!(" mtu={mtu}"));
+    }
+    l
+}
 
 /// Adres i maska z `a.b.c.d/nn`.
 pub fn parse_cidr(s: &str) -> Result<(Ipv4Addr, Ipv4Addr, u8), String> {
@@ -129,6 +191,66 @@ mod sys {
         ioctl(&s, libc::SIOCSIFNETMASK as _, r.as_mut_ptr(), &format!("{name} maska"))
     }
 
+    fn flags(s: &Sock, name: &str) -> io::Result<i16> {
+        let mut r = ifreq(name)?;
+        ioctl(s, libc::SIOCGIFFLAGS as _, r.as_mut_ptr(), &format!("{name} flags"))?;
+        Ok(i16::from_ne_bytes([r[16], r[17]]))
+    }
+
+    pub fn down(name: &str) -> io::Result<()> {
+        let s = sock()?;
+        let mut r = ifreq(name)?;
+        let f = flags(&s, name)? & !(libc::IFF_UP as i16);
+        r[16..18].copy_from_slice(&f.to_ne_bytes());
+        ioctl(&s, libc::SIOCSIFFLAGS as _, r.as_mut_ptr(), &format!("{name} down"))
+    }
+
+    /// Nazwy interfejsów w kolejności indeksów (`if_nameindex`, bez `/proc`).
+    pub fn names() -> io::Result<Vec<String>> {
+        // SAFETY: tablica kończy się wpisem z indeksem 0; zwalniamy ją niżej
+        unsafe {
+            let head = libc::if_nameindex();
+            if head.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let mut out = Vec::new();
+            let mut p = head;
+            while (*p).if_index != 0 && !(*p).if_name.is_null() {
+                out.push(std::ffi::CStr::from_ptr((*p).if_name).to_string_lossy().into_owned());
+                p = p.add(1);
+            }
+            libc::if_freenameindex(head);
+            Ok(out)
+        }
+    }
+
+    pub fn info(name: &str) -> io::Result<super::IfaceInfo> {
+        let s = sock()?;
+        let f = flags(&s, name)?;
+        let get = |req: libc::c_ulong| -> Option<[u8; 40]> {
+            let mut r = ifreq(name).ok()?;
+            ioctl(&s, req, r.as_mut_ptr(), "get").ok()?;
+            Some(r)
+        };
+        let ip4 = |r: [u8; 40]| Ipv4Addr::new(r[20], r[21], r[22], r[23]);
+        let addr = get(libc::SIOCGIFADDR as _).map(ip4);
+        let mask = get(libc::SIOCGIFNETMASK as _).map(ip4);
+        let mac = get(libc::SIOCGIFHWADDR as _).map(|r| {
+            let mut m = [0u8; 6];
+            m.copy_from_slice(&r[18..24]);
+            m
+        });
+        let mtu = get(libc::SIOCGIFMTU as _).map(|r| i32::from_ne_bytes([r[16], r[17], r[18], r[19]]) as u32);
+        Ok(super::IfaceInfo {
+            name: name.to_string(),
+            up: f & libc::IFF_UP as i16 != 0,
+            link: f & libc::IFF_RUNNING as i16 != 0,
+            addr: addr.map(|a| (a, mask.map(super::mask_prefix).unwrap_or(32))),
+            mac,
+            mtu,
+        })
+    }
+
     pub fn default_route(gw: Ipv4Addr) -> io::Result<()> {
         let s = sock()?;
         // SAFETY: rtentry z samymi zerami jest poprawny; wypełniamy pola niżej
@@ -171,6 +293,7 @@ pub fn bring_up(cfg: &Config) -> Result<String, String> {
     let mut line = format!("{} {}/{}", cfg.iface, cfg.ip, cfg.prefix);
     if let Some(gw) = cfg.gw {
         sys::default_route(gw).map_err(|e| e.to_string())?;
+        *GATEWAY.lock().unwrap_or_else(|e| e.into_inner()) = Some((cfg.iface.clone(), gw));
         line.push_str(&format!(" gw {gw}"));
     }
     Ok(line)
@@ -178,6 +301,75 @@ pub fn bring_up(cfg: &Config) -> Result<String, String> {
 
 #[cfg(not(target_os = "linux"))]
 pub fn bring_up(_cfg: &Config) -> Result<String, String> {
+    Err("sieć z shella tylko na Linuksie (płyta)".into())
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn gateway_of(iface: &str) -> Option<Ipv4Addr> {
+    match &*GATEWAY.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some((i, gw)) if i == iface => Some(*gw),
+        _ => None,
+    }
+}
+
+/// `net status`: jedna linia na interfejs.
+#[cfg(target_os = "linux")]
+pub fn status() -> Result<Vec<String>, String> {
+    let names = sys::names().map_err(|e| format!("lista interfejsów: {e}"))?;
+    Ok(names
+        .iter()
+        .map(|n| match sys::info(n) {
+            Ok(i) => format_iface(&i, if i.up { gateway_of(n) } else { None }),
+            Err(e) => format!("net {n} błąd: {e}"),
+        })
+        .collect())
+}
+
+/// `net down <iface>`: zdejmuje `IFF_UP`. Adres zostaje, trasę przez
+/// interfejs jądro kasuje.
+#[cfg(target_os = "linux")]
+pub fn down(iface: &str) -> Result<String, String> {
+    if !sys::exists(iface) {
+        return Err(format!("{iface}: brak interfejsu"));
+    }
+    sys::down(iface).map_err(|e| e.to_string())?;
+    let mut g = GATEWAY.lock().unwrap_or_else(|e| e.into_inner());
+    if g.as_ref().is_some_and(|(i, _)| i == iface) {
+        *g = None;
+    }
+    Ok(format!("{iface} wyłączony"))
+}
+
+/// `net up [iface]`: `lo` = 127.0.0.1/8, inny tylko interfejs z
+/// `KARMAZYN_IP` (nie zgadujemy adresów).
+#[cfg(target_os = "linux")]
+pub fn up(iface: Option<&str>) -> Result<String, String> {
+    if iface == Some("lo") {
+        sys::set_addr("lo", Ipv4Addr::LOCALHOST, Ipv4Addr::new(255, 0, 0, 0)).map_err(|e| e.to_string())?;
+        sys::up("lo").map_err(|e| e.to_string())?;
+        return Ok("lo 127.0.0.1/8".into());
+    }
+    let cfg = config_from_env()?.ok_or("brak KARMAZYN_IP — nie ma adresu do nadania")?;
+    if let Some(i) = iface {
+        if i != cfg.iface {
+            return Err(format!("{i}: KARMAZYN_IP dotyczy {}", cfg.iface));
+        }
+    }
+    bring_up(&cfg)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn status() -> Result<Vec<String>, String> {
+    Err("sieć z shella tylko na Linuksie (płyta)".into())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn down(_iface: &str) -> Result<String, String> {
+    Err("sieć z shella tylko na Linuksie (płyta)".into())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn up(_iface: Option<&str>) -> Result<String, String> {
     Err("sieć z shella tylko na Linuksie (płyta)".into())
 }
 
@@ -193,5 +385,28 @@ mod tests {
         assert_eq!(parse_cidr("10.0.0.1").unwrap().2, 24);
         assert!(parse_cidr("10.0.0.1/33").is_err());
         assert!(parse_cidr("nie-ip/24").is_err());
+    }
+
+    #[test]
+    fn iface_line() {
+        let mut i = IfaceInfo {
+            name: "eth0".into(),
+            up: true,
+            link: true,
+            addr: Some((Ipv4Addr::new(10, 0, 2, 15), mask_prefix(Ipv4Addr::new(255, 255, 255, 0)))),
+            mac: Some([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
+            mtu: Some(1500),
+        };
+        assert_eq!(
+            format_iface(&i, Some(Ipv4Addr::new(10, 0, 2, 2))),
+            "net eth0 stan=włączony łącze=tak adres=10.0.2.15/24 gw=10.0.2.2 mac=52:54:00:12:34:56 mtu=1500"
+        );
+        i.up = false;
+        i.link = false;
+        i.addr = None;
+        i.mac = Some([0; 6]);
+        i.mtu = None;
+        assert_eq!(format_iface(&i, None), "net eth0 stan=wyłączony łącze=nie adres=brak");
+        assert_eq!(mask_prefix(Ipv4Addr::new(255, 0, 0, 0)), 8);
     }
 }

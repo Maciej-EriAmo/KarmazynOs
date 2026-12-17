@@ -393,6 +393,8 @@ fn dispatch(app: &App, line: &str) -> Outcome {
         disk_status(app, &parts)
     } else if head.eq_ignore_ascii_case("odblokuj") {
         odblokuj(app)
+    } else if head.eq_ignore_ascii_case("net") {
+        net_cmd(&parts)
     } else if head.eq_ignore_ascii_case("kcc") {
         kcc_cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("dziennik") {
@@ -684,6 +686,61 @@ fn open_net() -> Option<Result<String, String>> {
     };
     let _ = disk::load_modules();
     Some(net::bring_up(&cfg))
+}
+
+/// `net` / `net status` · `net down [iface]` · `net up [iface]`.
+/// Zmiana stanu tylko na płycie (PID 1) — shell na hoście nie rusza sieci hosta.
+fn net_cmd(parts: &[&str]) -> Outcome {
+    let sub = parts.get(1).copied().unwrap_or("status");
+    let iface = parts.get(2).copied();
+    let change = |what: &str| -> Option<Outcome> {
+        if is_pid1() {
+            return None;
+        }
+        println!("net {what}: tylko na płycie (PID 1)");
+        Some(Outcome::Err)
+    };
+    let res = match sub {
+        "status" => match net::status() {
+            Ok(lines) => {
+                if lines.is_empty() {
+                    println!("net: brak interfejsów");
+                }
+                for l in lines {
+                    println!("{l}");
+                }
+                return Outcome::Ok;
+            }
+            Err(e) => Err(e),
+        },
+        "down" => {
+            if let Some(o) = change("down") {
+                return o;
+            }
+            net::down(&iface.map(str::to_string).unwrap_or_else(net::default_iface))
+        }
+        "up" => {
+            if let Some(o) = change("up") {
+                return o;
+            }
+            let _ = disk::load_modules();
+            net::up(iface)
+        }
+        _ => {
+            println!("usage: net [status] | net down [iface] | net up [iface]");
+            return Outcome::Err;
+        }
+    };
+    match res {
+        Ok(l) => {
+            println!("net {sub}: {l}");
+            Outcome::Ok
+        }
+        Err(e) => {
+            println!("net {sub}: {e}");
+            Outcome::Err
+        }
+    }
 }
 
 /// `db connect [host[:port]] [port]` · `db info` · `db close` · `db <zapytanie>`
@@ -2043,6 +2100,9 @@ fn print_help() {
   disk fs-clean                 usuwa jawne kopie /data/fs ze starszych wersji
   odblokuj                      hasło klucza głównego płyty (master.key pod Argon2id),
                                 gdy przy starcie świat został zamknięty
+  net / net status              interfejsy: stan, łącze, adres, brama, mac, mtu
+  net down [iface]              wyłącza interfejs (domyślnie KARMAZYN_NET_IF / eth0)
+  net up [iface]                znowu adres z KARMAZYN_IP/KARMAZYN_GW (lo: 127.0.0.1/8)
   db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
                                 PSK, profil HSS, server_pk: /data/cynober/client.json
                                 (po odblokowaniu klucza pieczętowany do client.kafx)
