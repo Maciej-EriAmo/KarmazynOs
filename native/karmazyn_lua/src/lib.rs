@@ -1402,9 +1402,22 @@ fn read_line(guest: &Guest, prints: &RefCell<String>, args: &MultiValue) -> Opti
     }
 }
 
+/// Shell PID 1 podaje terminal przez rurę konsoli (ekran + serial): stdout
+/// nie jest wtedy terminalem, a gość ma go tak traktować.
+static CONSOLE_TTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Wywołuje host, gdy jego konsola jest terminalem mimo rury na stdout.
+/// Flaga procesu zamiast `setenv`: konsola ma już wtedy własne wątki, a
+/// zapis do środowiska przy żywych wątkach to wyścig w libc.
+pub fn set_console_tty(on: bool) {
+    CONSOLE_TTY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn clear_screen(guest: &Guest) {
-    // KARMAZYN_TTY: shell PID 1 podaje terminal przez rurę konsoli (ekran + serial)
-    let tty = io::stdout().is_terminal() || std::env::var_os("KARMAZYN_TTY").is_some();
+    // `KARMAZYN_TTY` ze środowiska zostaje dla uruchomień spoza PID 1
+    let tty = io::stdout().is_terminal()
+        || CONSOLE_TTY.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("KARMAZYN_TTY").is_some();
     if guest.stdin_on.get() && tty {
         print!("\x1b[2J\x1b[H");
         let _ = io::stdout().flush();
