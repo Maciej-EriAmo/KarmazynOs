@@ -74,8 +74,23 @@ fn env_nonempty(keys: &[&str]) -> Option<String> {
         .find(|v| !v.is_empty())
 }
 
-/// Jak `cynober_paths.data_home()`.
+/// Katalog danych ustawiony przez host (`set_data_home`), przed środowiskiem.
+static DATA_HOME: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// Host ustawia katalog danych bez `setenv` — np. PID 1 po zamontowaniu
+/// dysku, gdy działają już wątki konsoli (zapis do środowiska przy żywych
+/// wątkach to wyścig w libc). Ma pierwszeństwo przed `CYNOBER_DATA_HOME`;
+/// host, który chce uszanować zmienną, sprawdza ją sam przed wywołaniem.
+pub fn set_data_home(dir: PathBuf) {
+    *DATA_HOME.write().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+}
+
+/// Jak `cynober_paths.data_home()`: `set_data_home`, `CYNOBER_DATA_HOME`,
+/// `LOCALAPPDATA/Cynober`, `HOME/.local/share/cynober`.
 pub fn data_home() -> PathBuf {
+    if let Some(d) = DATA_HOME.read().unwrap_or_else(|e| e.into_inner()).clone() {
+        return d;
+    }
     if let Some(d) = env_nonempty(&["CYNOBER_DATA_HOME"]) {
         return PathBuf::from(d);
     }
