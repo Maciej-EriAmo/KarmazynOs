@@ -96,15 +96,16 @@ struct App {
 }
 
 fn main() {
+    // Pierwsze czytanie środowiska: tryb ścisły zdejmuje osłabienia, zanim
+    // cokolwiek je przeczyta (`klucz`, limity gościa) i zanim powstanie
+    // jakikolwiek wątek (`unsetenv` przy żywych wątkach to wyścig w libc).
+    let protection = security::apply();
     // PID 1: ekran i serial, zanim cokolwiek się wypisze
     let console_line = is_pid1().then(console::setup);
     if matches!(console_line, Some(Ok(_))) {
         // gość Lua (clear_screen) widzi terminal mimo rury konsoli
         env::set_var("KARMAZYN_TTY", "1");
     }
-    // pierwsze czytanie środowiska: przed `klucz` (zdejmuje KARMAZYN_PASSPHRASE)
-    // i przed limitami gościa; tryb ścisły zdejmuje osłabienia
-    let protection = security::apply();
     let thermal = true;
     let store = Store::new(thermal);
     let lisp = Evaluator::new(&store);

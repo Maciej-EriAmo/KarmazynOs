@@ -110,8 +110,8 @@ impl Applied {
     }
 }
 
-/// PID 1, zanim cokolwiek przeczyta środowisko: tryb z `KARMAZYN_SECURITY`;
-/// w trybie ścisłym zdejmuje osłabiające zmienne.
+/// PID 1, zanim cokolwiek przeczyta środowisko i zanim powstanie pierwszy
+/// wątek: tryb z `KARMAZYN_SECURITY`; w trybie ścisłym zdejmuje osłabienia.
 pub fn apply() -> Applied {
     let mode = mode_from(env::var("KARMAZYN_SECURITY").ok().as_deref());
     let weakened = weakening(|k| env::var(k).ok());
