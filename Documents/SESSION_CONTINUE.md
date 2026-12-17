@@ -1,9 +1,9 @@
 # SESSION_CONTINUE — KarmazynOs (kontynuacja)
 
-**Data:** 2026-12-05 (koniec sesji)  
-**Repo Os:** `main` @ **`7372111`** (+ commit z tym plikiem)  
-**DBase:** `master` @ **`5074d7b`**, zsynchronizowany z originem  
-**Karmin_Ae:** `main` @ **`63e1482`** (listener) · **model_Ai_breit:** `master` @ **`ce1f4a0`** (`holon_backend.py`)  
+**Data:** 2026-12-17  
+**Repo Os:** `main` @ **`c6c51f4`** (+ commit z tym plikiem)  
+**DBase:** `master` @ **`87916bd`** (serwer 9.0.0)  
+**Karmin_Ae:** `main` @ **`5200869`** (listener, podpisane odpowiedzi) · **model_Ai_breit:** `master` @ **`ce1f4a0`** (`holon_backend.py`)  
 **Kanon:** [`KANON.md`](KANON.md) — jądro Linuksa jest nośnikiem (proces, sterowniki). System plików to bąble i atomy w KAFD. Sieć to Cynober-Secure-1.3/HSL do Karmin_DB.
 
 **Zasada konstrukcji (2026-11-02):** tylko jądro jest z Linuksa. Element systemu jest bąblem i atomami w Store, a jego życiem rządzi T×reach. Plik, katalog, proces potomny, sygnał, kod wyjścia, ścieżka XDG to szczegóły nośnika — nie model i nie to, co widać w UI. Budowa zgodna z Linuksem jest błędem konstrukcyjnym. Przemianowanie nie jest naprawą.
@@ -19,6 +19,7 @@
 | Konsola | ekran VGA (tty1) + serial (ttyS0) naraz, `KARMAZYN_CONSOLE=auto\|vga\|serial\|none`; na tty1 font `Lat2-Terminus16` (kbd-misc 2.8.0, GPL-2.0+, `/font` w initramfs, `KARMAZYN_FONT`) z polskimi literami |
 | Dysk | pusty dysk dostaje sam ext3 z dziennikiem JBD2 (`ext2.rs`, rozmiar jak `mke2fs`; po twardym wyłączeniu `recovery complete`, bez `mounting unchecked fs`), inny tylko `disk format`; po zapisie świata `syncfs` (chroni też dyski ext2 sprzed dziennika) |
 | Trwałość | Store = świat DBase `karmazyn_store_v1.4_kafx` w `/data/cynober/worlds/`: migawka `karmazyn.kafd` (KAFD w KAFX) + dziennik zmian `karmazyn.kafs` (ramki KAFS w KX1, `WorldLog` w `karmazyn_kafd`). Autosync dopisuje tylko zmienione dokumenty (bez T); `sync` i próg (dziennik > migawka, min. 256 KiB) = pełna migawka i pusty dziennik. Świat nieczytelny = zapis wstrzymany. `disk` pokazuje `dziennik=` |
+| Klucz i ochrona | `master.key` pod hasłem (KWK1, pytanie na konsoli przy starcie; 3 złe = świat zamknięty, zapis wstrzymany, `odblokuj`); świat KAFX szyfrowany AES-GCM, dziennik `.kafs` z łańcuchem SHA-256; odpowiedzi agenta tylko z ważnym podpisem; osłabiające zmienne z linii jądra w `[WARN] ochrona` |
 | KAFD natywnie | `native/karmazyn_kafd`: v2.0/v2.1/KTIX/v1-odczyt, KAFS, dziennik, compact, KAFX/KX1, świat DBase (`world`, cecha `substrate`), `WorldLog` — bajt w bajt z Pythonem |
 | Sieć | `KARMAZYN_IP` / `KARMAZYN_GW` (grub.cfg: QEMU, host = 10.0.2.2), virtio_net; `KARM_PSK`, `KARM_HSS_PROFILE` i `server_pk` z aktywnego profilu w `/data/cynober/client.json` (obok `master.key`); brak pliku = ECDH, `proto` = HSS proto |
 | Karmin_DB | `native/karmazyn_cynober`: **Cynober-Secure-1.3** — serwer podpisuje transkrypt kluczem Ed25519 węzła, klient go przypina (`/data/cynober/znane_wezly.json`); klucz węzła `/data/cynober/node_key.kafx` (bez dysku: do końca sesji). ECDH, HSS `proto`/`standard`/`production`, HSL-1.1, PSK, QKD, media przez ramki KAFS (`put_media`/`get_media` w bibliotece). Shell: `db connect` (nieznany serwer: pytanie o odcisk na terminalu, bez terminala odmowa) / `db <KarminQL>` / `db info` (kafs=, odcisk, źródło zaufania) / `db kim` / `db znane` / `db zapomnij` / `db close` — poleceń mediów w shellu jeszcze nie ma. Spec: `DBase/docs/CYNOBER_IDENTITY.md` |
@@ -45,7 +46,7 @@ python native\karmazyn_kafd\cross\cross_check.py      # KAFD/KAFX/świat/WorldLo
 python native\karmazyn_cynober\cross\live_check.py    # klient vs żywy serwer DBase (w tym proto i media)
 ```
 
-Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `link` z coreutils psuje wybór toolchainu). Ostatni pełny przebieg 2026-11-02 był zielony. 2026-12-05 (Cynober 1.3) przebudowano `out/KarmazynOS.iso` i powtórzono `qemu_net` (TOFU → przypięty → zapomnij, PASS) i `qemu_serial` (PASS) oraz `live_check.py` (15/15). `qemu_disk` i `qemu_vga` nie były powtarzane; płyta z agentem (`d9472d9`) nie była budowana.
+Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `link` z coreutils psuje wybór toolchainu). **Ostatni pełny przebieg QEMU: 2026-12-17, płyta z `c6c51f4` (wszystkie poprawki audytu), zielony:** `qemu_serial`, `qemu_disk` (hasło klucza, dwa złe hasła → świat zamknięty → `odblokuj`), `qemu_vga` (zrzut obejrzany), `qemu_net` (DBase 9.0.0), `qemu_agent` i `qemu_agent -Forger` (obca odpowiedź odrzucona). Tego dnia nie powtarzano `stage2_verify.ps1`, `cross_check.py` ani `live_check.py`.
 
 **Testy Pythona:** `python -m unittest discover -s testy` — 98/100; 2 błędy w `test_phi_composition` (`prawo jest w native/karmazyn_substrate`) są starsze niż ta sesja. DBase: `python -m pytest tests` — 551 przechodzi, czerwony tylko `test_nested_tick_is_noop` (stary); `tests/__init__.py` daje świeży `CYNOBER_DATA_HOME` (suite nie pisze już do `%LOCALAPPDATA%\Cynober`).
 
@@ -53,7 +54,28 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 ---
 
-## Domknięte w tej sesji (2026-12-05)
+## Domknięte w sesji 2026-12-11 — audyt bezpieczeństwa
+
+Każda poprawka na osobnej gałęzi z PR, wszystkie połączone z `main`:
+
+- **#118** Lua tylko jako tekst (bez bajtkodu — RCE w PID 1), limit sterty 64 MiB, KAFS bez alokacji z nagłówka, `guarded` z `catch_unwind`.
+- **#119** jawna kopia `/data/fs` tylko z `KARMAZYN_FS_MIRROR=1`; `disk fs-clean`.
+- **#120** zaszyfrowany świat odrzuca jawny KAFD i jawne ramki KAFS; XOR tylko z `KARMAZYN_KAFD_LEGACY_XOR=1`.
+- **#121** `master.key` płyty pod hasłem (KWK1: Argon2id + AES-GCM), polecenie `odblokuj`; koszt Argon2 z dysku ≤ 64 MiB.
+- **#122** `client.json` (PSK) pieczętowany do `client.kafx` po odblokowaniu.
+- **#123** handshake Cynober ≤ 1 MiB przed uwierzytelnieniem, brak jawnego HSL w 1.3, pliki tymczasowe 0600, linia `[WARN] ochrona` dla osłabiających zmiennych z linii jądra.
+- **#124** agent: `safe()` na wyjściu (bez ANSI/OSC), id wiadomości 128 bitów.
+- **#125** wejścia budowy przypięte SHA-256 (podpisy Alpine sprawdzane), v3.24 zamiast `latest-stable`.
+- **#126** jądro płyty 6.18.67; `holo_hsl.ko` przebudowany pod nowy vermagic.
+- **#127** płyta pakuje tylko śledzone `lua_bin/*.lua` + `scripts/check_initramfs.py` (lista + wzorce sekretów). Lokalny token PyPI trafiał do lokalnych ISO — **do unieważnienia na pypi.org (poza repo)**.
+- **#128** `dist/prefix` poza git.
+- **#129** launchery `.cmd`/`.bat` z CRLF (`.gitattributes`).
+- **#130** łańcuch SHA-256 ramek `.kafs` od generacji migawki (`log_gen` w META KAFX) + pieczęć `@seal`; błąd zapisu przyrostowego wymusza pełny zapis. Granica: podmiana całego dysku i obcięcie ostatnich zapisów wymagają licznika poza dyskiem.
+- **#131** (+ Karmin_Ae #4) odpowiedź agenta podpisana Ed25519 kluczem węzła listenera; płyta weryfikuje wobec przypiętego serwera albo `KARMAZYN_AGENT_NODE` (to drugie w `[WARN] ochrona`). Bramka negatywna `qemu_agent.ps1 -Forger`.
+
+Nieaudytowane: `holo/holoPhiHss.c`, `holo_lsm.c` (netlink), serwer DBase, `toolchain/kcc`.
+
+## Domknięte w sesji 2026-12-05
 
 1. **Cynober-Secure-1.3 — tożsamość węzła i podpisany handshake.** W 1.2 bez `KARM_PSK` nikt nie był uwierzytelniony (anonimowy ECDH/HSS = MITM; commit Φ² w HSL nieweryfikowany; caps jawne → wycięcie `hss`). Teraz klucz Ed25519 węzła, podpisy nad transkryptem fazy 0–1, klucz sesji z HKDF(PSK, KEM, transkrypt), pinning serwera. Spec `DBase/docs/CYNOBER_IDENTITY.md`.
    - DBase PR #1 (`5074d7b`): `karmazyn_identity.py`, `cynober_rpc`, klienci Python, `peers.json` z `KLUCZ`, `TOŻSAMOŚĆ WĘZŁA`, `CYNOBER_CLIENT_AUTH`, testy `test_identity_13.py`.
