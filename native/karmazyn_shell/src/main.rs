@@ -19,6 +19,7 @@ mod klucz;
 mod kompilator;
 mod dhcp;
 mod net;
+mod security;
 mod servitor;
 
 use disk::Storage;
@@ -101,8 +102,9 @@ fn main() {
         // gość Lua (clear_screen) widzi terminal mimo rury konsoli
         env::set_var("KARMAZYN_TTY", "1");
     }
-    // przed `klucz` (zdejmuje KARMAZYN_PASSPHRASE ze środowiska)
-    let weakened = weakening_env();
+    // pierwsze czytanie środowiska: przed `klucz` (zdejmuje KARMAZYN_PASSPHRASE)
+    // i przed limitami gościa; tryb ścisły zdejmuje osłabienia
+    let protection = security::apply();
     let thermal = true;
     let store = Store::new(thermal);
     let lisp = Evaluator::new(&store);
@@ -214,7 +216,7 @@ fn main() {
     app.journal.set(true);
     let czas_report = czas::check(&app.store);
     let period = epoch_period();
-    print_boot(&app, tools, &disk_line, &console_line, &net_line, &czas_report, period, &weakened);
+    print_boot(&app, tools, &disk_line, &console_line, &net_line, &czas_report, period, &protection);
     // stempel czasu jest treścią świata: zapis od razu, nie po pierwszym poleceniu
     autosync(&app);
     println!("karmazyn_shell {VERSION} — Stage 2 (native, no Python)");
@@ -397,6 +399,11 @@ fn dispatch(app: &App, line: &str) -> Outcome {
         disk_status(app, &parts)
     } else if head.eq_ignore_ascii_case("odblokuj") {
         odblokuj(app)
+    } else if head.eq_ignore_ascii_case("ochrona") {
+        for l in security::status_lines() {
+            println!("{l}");
+        }
+        Outcome::Ok
     } else if head.eq_ignore_ascii_case("net") {
         net_cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("kcc") {
@@ -606,7 +613,7 @@ fn print_boot(
     net: &Option<Result<String, String>>,
     czas: &czas::Report,
     period: Option<Duration>,
-    weakened: &[&str],
+    protection: &security::Applied,
 ) {
     let color = console::is_terminal();
     let earlier = dziennik::count(&app.store);
@@ -646,8 +653,8 @@ fn print_boot(
         Some(Err(e)) => line(false, "net", e),
         None => {}
     }
-    if !weakened.is_empty() {
-        line(false, "ochrona", &format!("osłabiona przez środowisko (linia jądra): {}", weakened.join(", ")));
+    if let Some((ok, detail)) = protection.boot_line() {
+        line(ok, "ochrona", &detail);
     }
     line(czas.ok, "czas", &czas.detail);
     line(true, "dziennik", &format!("{earlier} wpisów z poprzednich sesji"));
@@ -656,33 +663,6 @@ fn print_boot(
         Some(p) => line(true, "epoki", &format!("co {} ms", p.as_millis())),
         None => line(true, "epoki", "tylko tick / settle"),
     }
-}
-
-/// Zmienne, które osłabiają ochronę. Na płycie przychodzą z linii jądra,
-/// więc siedzą w obrazie albo ktoś je dopisał w GRUB: start mówi o nich głośno.
-fn weakening_env() -> Vec<&'static str> {
-    let on = |k: &str| {
-        env::var(k).is_ok_and(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-    };
-    let set = |k: &str| env::var(k).is_ok_and(|v| !v.trim().is_empty());
-    let mut out = Vec::new();
-    for (k, weak) in [
-        ("CYNOBER_ALLOW_UNAUTH", on("CYNOBER_ALLOW_UNAUTH")),
-        ("CYNOBER_TOFU=accept", env::var("CYNOBER_TOFU").is_ok_and(|v| v.trim().eq_ignore_ascii_case("accept"))),
-        ("CYNOBER_FORCE_CRYPTO", set("CYNOBER_FORCE_CRYPTO")),
-        ("KARMAZYN_KAFD_PLAIN", on("KARMAZYN_KAFD_PLAIN")),
-        ("KARMAZYN_KAFD_LEGACY_XOR", on("KARMAZYN_KAFD_LEGACY_XOR")),
-        ("CYNOBER_MASTER_KEY", set("CYNOBER_MASTER_KEY") || set("KARMAZYN_MASTER_KEY")),
-        ("KARMAZYN_PASSPHRASE", set("KARMAZYN_PASSPHRASE")),
-        ("KARMAZYN_FS_MIRROR", on("KARMAZYN_FS_MIRROR")),
-        // zmienia węzeł, którego podpis odpowiedzi agenta płyta przyjmuje
-        ("KARMAZYN_AGENT_NODE", set("KARMAZYN_AGENT_NODE")),
-    ] {
-        if weak {
-            out.push(k);
-        }
-    }
-    out
 }
 
 /// PID 1: sterownik sieci (moduły) i adres z `KARMAZYN_IP` albo z DHCP
@@ -2165,6 +2145,7 @@ fn print_help() {
   disk fs-clean                 usuwa jawne kopie /data/fs ze starszych wersji
   odblokuj                      hasło klucza głównego płyty (master.key pod Argon2id),
                                 gdy przy starcie świat został zamknięty
+  ochrona                       tryb ochrony (KARMAZYN_SECURITY) i osłabienia z linii jądra
   net / net status              interfejsy: stan, łącze, adres, brama, mac, mtu
   net down [iface]              wyłącza interfejs (domyślnie KARMAZYN_NET_IF / eth0)
   net up [iface]                znowu adres z KARMAZYN_IP/KARMAZYN_GW (lo: 127.0.0.1/8);

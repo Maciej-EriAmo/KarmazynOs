@@ -16,6 +16,9 @@
 //! Bez `/proc`: interfejsy z `if_nameindex`, stan z ioctl. Brama to trasa
 //! domyślna ustawiona przez ten shell — jądro kasuje ją razem z `down`.
 
+// interfejsy i trasy tylko na płycie (Linux); na hoście zostają testy formatu
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
 
@@ -88,7 +91,6 @@ pub fn parse_cidr(s: &str) -> Result<(Ipv4Addr, Ipv4Addr, u8), String> {
 }
 
 /// Ustawienia z env. `None` = sieć wyłączona.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct Config {
     pub iface: String,
     pub ip: Ipv4Addr,
@@ -413,7 +415,6 @@ pub fn bring_up(_cfg: &Config) -> Result<String, String> {
     Err("sieć z shella tylko na Linuksie (płyta)".into())
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn gateway_of(iface: &str) -> Option<Ipv4Addr> {
     match &*GATEWAY.lock().unwrap_or_else(|e| e.into_inner()) {
         Some((i, gw)) if i == iface => Some(*gw),
