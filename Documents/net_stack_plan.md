@@ -14,7 +14,7 @@
 | Cynober klient (TCP) | `native/karmazyn_cynober` | DONE |
 | `db connect / db <KQL>` | `main.rs` | DONE |
 | Polecenia zarządzania interfejsami w shellu | `net.rs`, `net_cmd` w `main.rs` | `net` / `net status` / `net down` / `net up` — DONE 2026-12-17 (bramka `qemu_net.ps1`); `net route`, `net ping` — BRAK |
-| DHCP | `dhcp.rs`, `net::dhcp` | `KARMAZYN_NET=dhcp`, `net dhcp [iface]`, `net dhcp pokaż` — DONE 2026-12-17 (bramka `qemu_net.ps1 -Dhcp`); odnowienie dzierżawy — BRAK |
+| DHCP | `dhcp.rs`, `net::dhcp` | `KARMAZYN_NET=dhcp`, `net dhcp [iface]`, `net dhcp pokaż`, servitor `dhcp` z odnowieniem po T1 — DONE 2026-12-17 (bramka `qemu_net.ps1 -Dhcp`) |
 | WiFi | — | **BRAK** |
 | Bluetooth | — | **BRAK** |
 
@@ -47,7 +47,7 @@ net down [iface]      # wyłącz interfejs
 
 **Bramka:** `qemu_net.ps1` z DHCP (bez statycznego IP), `db connect 10.0.2.2 PORT` działa po DHCP.
 
-**Stan 2026-12-17:** zrobione bez odnowienia. Gniazdo UDP 0.0.0.0:68 z `SO_BINDTODEVICE` i flagą BROADCAST (bez gniazda surowego — slirp odpowiada rozgłoszeniem). Dzierżawa = atom `dhcp` w korzeniu `net` (`iface`, `adres`, `brama`, `dns`, `serwer`, `dzierżawa`, `od`), `net dhcp pokaż`. `net up` przy `KARMAZYN_NET=dhcp` bierze dzierżawę. `KARMAZYN_NET=off` wyłącza sieć mimo `KARMAZYN_IP`. Bramka `qemu_net.ps1 -Dhcp` startuje jądro wprost (`-kernel`/`-initrd`, linia z `grub.cfg` bez `KARMAZYN_IP/GW/DISK`), więc `grub.cfg` płyty się nie zmienia. Zostało: servitor `dhcp` z odnowieniem (T1), DNS z dzierżawy jeszcze nieużywany, decyzja o domyślnym DHCP bez `KARMAZYN_IP` (niżej).
+**Stan 2026-12-17:** zrobione bez odnowienia. Gniazdo UDP 0.0.0.0:68 z `SO_BINDTODEVICE` i flagą BROADCAST (bez gniazda surowego — slirp odpowiada rozgłoszeniem). Dzierżawa = atom `dhcp` w korzeniu `net` (`iface`, `adres`, `brama`, `dns`, `serwer`, `dzierżawa`, `od`), `net dhcp pokaż`. `net up` przy `KARMAZYN_NET=dhcp` bierze dzierżawę. `KARMAZYN_NET=off` wyłącza sieć mimo `KARMAZYN_IP`. Bramka `qemu_net.ps1 -Dhcp` startuje jądro wprost (`-kernel`/`-initrd`, linia z `grub.cfg` bez `KARMAZYN_IP/GW/DISK`), więc `grub.cfg` płyty się nie zmienia. Odnowienie (2026-12-17): PID 1 trzyma dzierżawę tej sesji; po T1 (opcja 58, bez niej połowa dzierżawy; `KARMAZYN_DHCP_T1` dla bramek) w epoce budzi servitor `dhcp` przez T, tylko gdy śpi. Servitor (ziarno `lua_bin/dhcp.lua`) woła prymityw `karmazyn.net.odnow()`: REQUEST z `ciaddr` unicastem do serwera (RENEWING), bez odpowiedzi albo z NAK — pełna wymiana od DISCOVER. Udane odnowienie grzeje, nieudane nie, więc następna próba przychodzi, gdy servitor ostygnie — rytm z prawa Store, bez licznika. Po wygaśnięciu adres zostaje (ostrzeżenie w dzienniku). Stara dzierżawa z dysku nie budzi servitora. Zostało: DNS z dzierżawy jeszcze nieużywany, decyzja o domyślnym DHCP bez `KARMAZYN_IP` (niżej).
 
 ---
 

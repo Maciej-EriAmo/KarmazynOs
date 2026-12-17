@@ -56,6 +56,24 @@ pub fn up(store: &Store, lua: &LuaEvaluator, label: &str) -> Result<String, Stri
     Ok(format!("{label}: w zasięgu, T={T_INIT}"))
 }
 
+/// Zdarzenie nośnika (np. T1 dzierżawy DHCP) budzi servitora przez T — jak
+/// `karmazyn.code.wake`, ale tylko gdy jest w zasięgu i śpi (nie HOT/WARM).
+/// Nieudany krok nie grzeje, więc kolejne budzenie przychodzi dopiero, gdy
+/// ostygnie: rytm ponowień wyznacza prawo Store, nie licznik.
+pub fn wake_if_asleep(store: &Store, label: &str) -> bool {
+    let Some(aid) = bound(store).into_iter().find(|(n, _)| n == label).map(|(_, a)| a) else {
+        return false;
+    };
+    match store.get_atom_t(aid) {
+        Some(t) if matches!(state_for_t(t), "HOT" | "WARM") => false,
+        Some(_) => {
+            store.atom_set_t(aid, T_INIT);
+            true
+        }
+        None => false,
+    }
+}
+
 pub fn down(store: &Store, label: &str) -> Result<String, String> {
     let bid = bubble(store, false).ok_or_else(|| format!("servitor: {label} nie jest servitorem"))?;
     store
@@ -184,6 +202,24 @@ mod tests {
         // up przywraca T_INIT i servitor znów próbuje
         up(&s, &lua, "pada").unwrap();
         assert_eq!(epoch(&s, &lua).len(), 1);
+    }
+
+    #[test]
+    fn wake_if_asleep_only_wakes_sleeping_bound_servitor() {
+        let s = Store::new(true);
+        let lua = LuaEvaluator::new(&s);
+        lua.code_write(&s, "odnow", b"n = (n or 0) + 1").unwrap();
+        assert!(!wake_if_asleep(&s, "odnow"), "poza zasięgiem: nie budzi");
+        up(&s, &lua, "odnow").unwrap();
+        assert!(!wake_if_asleep(&s, "odnow"), "WARM po up: nie budzi drugi raz");
+        for _ in 0..60 {
+            epoch(&s, &lua);
+        }
+        let slept = lua.eval_line(&s, "return n");
+        assert!(wake_if_asleep(&s, "odnow"), "śpi: budzi");
+        epoch(&s, &lua);
+        assert_eq!(lua.eval_line(&s, "return n"), (slept.parse::<u32>().unwrap() + 1).to_string());
+        assert!(!wake_if_asleep(&s, "odnow"), "znów WARM");
     }
 
     #[test]
