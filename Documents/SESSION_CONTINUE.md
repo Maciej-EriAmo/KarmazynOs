@@ -48,7 +48,7 @@ python native\karmazyn_kafd\cross\cross_check.py      # KAFD/KAFX/świat/WorldLo
 python native\karmazyn_cynober\cross\live_check.py    # klient vs żywy serwer DBase (w tym proto i media)
 ```
 
-Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `link` z coreutils psuje wybór toolchainu). **Ostatnie przebiegi (2026-12-17):** na płycie z `c6c51f4` pełny zestaw QEMU zielony. Potem po każdym PR przebudowa i bramki, których zmiana dotyczyła; ostatnio po `fef7a95` (#139): `qemu_disk`, `qemu_net`, `qemu_agent`, `qemu_serial`, `qemu_security` — PASS. `qemu_vga`, `qemu_net -Dhcp` i `qemu_agent -Forger` ostatnio zielone po #136 (przed #138/#139). `stage2_verify.ps1` OK po #138. `cross_check.py` i `live_check.py` nie były powtarzane.
+Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `link` z coreutils psuje wybór toolchainu). **Ostatnie przebiegi (2026-12-17):** na płycie z `c6c51f4` pełny zestaw QEMU zielony. Potem po każdym PR przebudowa i bramki, których zmiana dotyczyła; ostatnio po `fef7a95` (#139): `qemu_disk`, `qemu_net`, `qemu_agent`, `qemu_serial`, `qemu_security` — PASS. `qemu_vga` i `stage2_verify.ps1` ostatnio zielone po #138, `qemu_net -Dhcp` i `qemu_agent -Forger` po #136 (przed #138/#139). `cross_check.py` i `live_check.py` nie były powtarzane.
 
 **Testy Pythona:** `python -m unittest discover -s testy` — 98/100; 2 błędy w `test_phi_composition` (`prawo jest w native/karmazyn_substrate`) są starsze niż ta sesja. DBase: `python -m pytest tests` — 551 przechodzi, czerwony tylko `test_nested_tick_is_noop` (stary); `tests/__init__.py` daje świeży `CYNOBER_DATA_HOME` (suite nie pisze już do `%LOCALAPPDATA%\Cynober`).
 
