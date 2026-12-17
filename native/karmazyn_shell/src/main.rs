@@ -103,8 +103,9 @@ fn main() {
     // PID 1: ekran i serial, zanim cokolwiek się wypisze
     let console_line = is_pid1().then(console::setup);
     if matches!(console_line, Some(Ok(_))) {
-        // gość Lua (clear_screen) widzi terminal mimo rury konsoli
-        env::set_var("KARMAZYN_TTY", "1");
+        // gość Lua (clear_screen) widzi terminal mimo rury konsoli; flaga,
+        // nie `setenv` — wątki konsoli już działają
+        karmazyn_lua::set_console_tty(true);
     }
     let thermal = true;
     let store = Store::new(thermal);
