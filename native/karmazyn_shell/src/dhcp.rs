@@ -168,7 +168,7 @@ pub fn parse(buf: &[u8], xid: u32, mac: [u8; 6]) -> Option<Reply> {
     (r.kind != 0).then_some(r)
 }
 
-/// Maska z odpowiedzi albo z klasy adresu (RFC 2131 każe ją podać; awaryjnie /24).
+/// Maska z odpowiedzi; bez opcji 1 awaryjnie /24 (bez zgadywania z klasy adresu).
 fn mask_or_default(r: &Reply) -> Ipv4Addr {
     r.mask.unwrap_or(Ipv4Addr::new(255, 255, 255, 0))
 }
@@ -186,13 +186,16 @@ pub fn lease_from(iface: &str, ack: &Reply, server: Ipv4Addr, since: u64) -> Lea
     }
 }
 
-fn net_bubble(store: &Store) -> BubbleId {
-    let found = store
+fn find_net_bubble(store: &Store) -> Option<BubbleId> {
+    store
         .bubble_ids()
         .into_iter()
         .filter(|b| store.bubble_label(*b).as_deref() == Some(LABEL))
-        .max();
-    found.unwrap_or_else(|| {
+        .max()
+}
+
+fn net_bubble(store: &Store) -> BubbleId {
+    find_net_bubble(store).unwrap_or_else(|| {
         let b = store.bubble_new(LABEL, None);
         store.set_root(b);
         b
@@ -221,9 +224,9 @@ pub fn record(store: &Store, lease: &Lease) {
     let _ = store.bind(bid, LEASE_ATOM, aid);
 }
 
-/// Treść atomu dzierżawy, gdy jest.
+/// Treść atomu dzierżawy, gdy jest. Samo czytanie nie tworzy bąbla `net`.
 pub fn recorded(store: &Store) -> Option<String> {
-    let bid = net_bubble(store);
+    let bid = find_net_bubble(store)?;
     let aid = lease_atom(store, bid)?;
     String::from_utf8(store.atom_payload(aid)?).ok()
 }
@@ -413,6 +416,7 @@ mod tests {
     fn lease_atom_in_store() {
         let store = Store::new(true);
         assert!(recorded(&store).is_none());
+        assert!(find_net_bubble(&store).is_none(), "czytanie nie tworzy bąbla");
         let mut lease = lease_from("eth0", &parse(&server_reply(ACK, 1), 1, MAC).unwrap(), Ipv4Addr::UNSPECIFIED, 5);
         record(&store, &lease);
         lease.since = 6;
