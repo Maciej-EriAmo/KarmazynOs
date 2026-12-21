@@ -18,6 +18,10 @@ path = "src/bin/dzwiek.rs"
 karmazyn_substrate = { path = "../karmazyn_substrate" }
 # bez obcych crate'ów: dekodery i wyjścia są własne (Tor B)
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# tylko wywołania systemowe nośnika (open/ioctl), jak w karmazyn_shell
+libc = "0.2"
+
 [profile.release]
 lto = true
 codegen-units = 1

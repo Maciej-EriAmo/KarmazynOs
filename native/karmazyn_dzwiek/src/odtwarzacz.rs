@@ -1,7 +1,8 @@
 //! Pętla odtwarzania: źródło → atomy strumienia → wyjście.
 //!
 //! Jeden [`Odtwarzacz::krok`] dopełnia kolejkę do okna, gra jedną ramkę
-//! i co `ramek_na_epoke` ramek robi tick Store. Tick to epoka: zagrane ramki
+//! i co `ramek_na_epoke` ramek robi tick Store (0 = epoki daje ktoś inny,
+//! np. zegar PID 1 na płycie: odtwarzacz nie przyspiesza wtedy świata). Tick to epoka: zagrane ramki
 //! stygną, a te w TOMB i bez wiązania znikają. Kolejka nie ma własnego
 //! limitu pamięci poza oknem: resztą rządzi prawo Store.
 //!
@@ -19,7 +20,8 @@ pub struct Ustawienia {
     pub ms_ramki: u32,
     /// Ile ramek najwyżej czeka w kolejce.
     pub okno: u64,
-    /// Co ile zagranych ramek tick Store (epoka).
+    /// Co ile zagranych ramek tick Store (epoka). 0 = odtwarzacz nie tyka,
+    /// epoki przychodzą z zewnątrz (PID 1).
     pub ramek_na_epoke: u32,
 }
 
@@ -59,8 +61,8 @@ impl Odtwarzacz {
         wyjscie: Box<dyn Wyjscie>,
         ust: Ustawienia,
     ) -> Result<Self, String> {
-        if ust.ms_ramki == 0 || ust.okno == 0 || ust.ramek_na_epoke == 0 {
-            return Err("dzwiek: ustawienia muszą być dodatnie".into());
+        if ust.ms_ramki == 0 || ust.okno == 0 {
+            return Err("dzwiek: długość ramki i okno muszą być dodatnie".into());
         }
         let strumien = Strumien::otworz(store, nazwa, zrodlo.format())?;
         Ok(Self { store: store.clone(), strumien, zrodlo, wyjscie, ust, stan: Stan::default() })
@@ -96,7 +98,8 @@ impl Odtwarzacz {
         self.wyjscie.zapisz(&pcm)?;
         self.stan.zagrane_ramki += 1;
         self.stan.zagrane_ms += self.strumien.format().ms(pcm.len());
-        if self.stan.zagrane_ramki.is_multiple_of(self.ust.ramek_na_epoke as u64) {
+        let co = self.ust.ramek_na_epoke as u64;
+        if co > 0 && self.stan.zagrane_ramki.is_multiple_of(co) {
             self.store.tick();
             self.stan.epoki += 1;
         }
@@ -185,6 +188,25 @@ mod tests {
         assert_eq!(o.stan().zagrane_ramki, 500);
         assert!(max_atomow < 300, "żyło naraz {max_atomow} atomów");
         assert!(store.stats().reaped > 100);
+    }
+
+    #[test]
+    fn epoki_z_zewnatrz_nie_tykaja_store() {
+        let f = Format::new(8000, 1).unwrap();
+        let store = Store::new(true);
+        let ust = Ustawienia { ramek_na_epoke: 0, ..Ustawienia::default() };
+        let o = Odtwarzacz::new(
+            &store,
+            "t",
+            Box::new(Sinus::new(f, 440.0, 1000).unwrap()),
+            Box::new(Pamiec::default()),
+            ust,
+        )
+        .unwrap();
+        let stan = o.graj().unwrap();
+        assert_eq!(stan.zagrane_ramki, 50);
+        assert_eq!(stan.epoki, 0);
+        assert_eq!(store.ticks(), 0);
     }
 
     #[test]

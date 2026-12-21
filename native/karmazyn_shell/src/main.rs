@@ -418,6 +418,8 @@ fn dispatch(app: &App, line: &str) -> Outcome {
         czas_cmd(app)
     } else if head.eq_ignore_ascii_case("servitor") {
         servitor_cmd(app, &parts)
+    } else if head.eq_ignore_ascii_case("dzwiek") {
+        dzwiek_cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("tick") {
         shell_tick(app, &parts)
     } else if head.eq_ignore_ascii_case("settle") {
@@ -715,6 +717,61 @@ fn install_net_host(app: &App) {
     });
     if let Err(e) = res {
         eprintln!("karmazyn.net.odnow: {e}");
+    }
+}
+
+/// Najdłuższy ton z konsoli: odtwarzanie blokuje dziś pętlę poleceń PID 1.
+const DZWIEK_MAX_MS: u64 = 10_000;
+
+/// `dzwiek` (urządzenie) · `dzwiek sinus <Hz> <ms>` (ton na wyjściu nośnika).
+/// Ramki są atomami w bąblu `dzwiek:sinus` tego samego Store; stygną
+/// w epokach PID 1, odtwarzacz sam nie tyka.
+fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
+    use karmazyn_dzwiek::odtwarzacz::{Odtwarzacz, Ustawienia};
+    use karmazyn_dzwiek::{wyjscie, zrodlo::Sinus, Format};
+
+    #[cfg(target_os = "linux")]
+    if is_pid1() {
+        let _ = disk::mount_dev();
+        let _ = disk::load_modules();
+    }
+    let res = match parts.get(1).copied() {
+        None => {
+            #[cfg(target_os = "linux")]
+            let r = karmazyn_dzwiek::alsa::znajdz_urzadzenie(std::path::Path::new("/dev/snd"))
+                .map(|p| format!("urządzenie {}", p.display()))
+                .ok_or_else(|| "brak urządzenia odtwarzania w /dev/snd".to_string());
+            #[cfg(not(target_os = "linux"))]
+            let r: Result<String, String> = Ok("wyjście hosta".into());
+            r
+        }
+        Some("sinus") => {
+            let hz = parts.get(2).and_then(|s| s.parse::<f64>().ok());
+            let ms = parts.get(3).and_then(|s| s.parse::<u64>().ok());
+            match (hz, ms) {
+                (Some(hz), Some(ms)) if ms > 0 && ms <= DZWIEK_MAX_MS => (|| {
+                    let f = Format::CD;
+                    let src = Sinus::new(f, hz, ms)?;
+                    let out = wyjscie::systemowe(f)?;
+                    let ust = Ustawienia { ramek_na_epoke: 0, ..Ustawienia::default() };
+                    let o = Odtwarzacz::new(&app.store, "sinus", Box::new(src), out, ust)?;
+                    let st = o.graj()?;
+                    Ok(format!("{} ramek ({} ms, {})", st.zagrane_ramki, st.zagrane_ms, f.opis()))
+                })(),
+                _ => Err(format!("usage: dzwiek sinus <Hz> <ms>  (1..{DZWIEK_MAX_MS} ms)")),
+            }
+        }
+        _ => Err("usage: dzwiek | dzwiek sinus <Hz> <ms>".into()),
+    };
+    match res {
+        Ok(l) => {
+            println!("dzwiek: {l}");
+            Outcome::Ok
+        }
+        Err(e) => {
+            println!("dzwiek: {}", e.trim_start_matches("dzwiek: "));
+            Outcome::Err
+        }
     }
 }
 
@@ -2174,6 +2231,9 @@ fn print_help() {
                                 epoce, gdy src jest HOT/WARM. chunk zwraca true = pracował
                                 (grzeje), nic = bezczynny (stygnie, zasypia), false = koniec;
                                 błąd nie grzeje. karmazyn.code.wake(etykieta) budzi
+  dzwiek                        urządzenie odtwarzania (/dev/snd/pcmC*D*p)
+  dzwiek sinus <Hz> <ms>        ton na wyjściu nośnika; ramki PCM = atomy w bąblu dzwiek:sinus,
+                                stygną w epokach (do 10000 ms, konsola czeka do końca)
   epoki                         same co KARMAZYN_TICK_MS (PID 1 domyślnie 2000 ms, 0 = tylko
                                 tick); tick / settle dokładają epoki ręcznie
   kcc <etykieta> [--safe] [--c] własny kompilator K0 → C99 (minister kcc): źródło z bąbla
