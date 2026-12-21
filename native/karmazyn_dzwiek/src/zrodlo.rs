@@ -165,7 +165,7 @@ impl Mp3 {
             koniec: false,
             inny_format: false,
         };
-        let r = m.nastepna_ramka()?.ok_or("mp3: brak ramek MPEG-1 Layer III")?;
+        let r = m.nastepna_ramka()?.ok_or("mp3: brak ramek MPEG Layer III")?;
         m.format = Format::new(r.czestotliwosc, r.kanaly)?;
         m.gotowe = r.probki;
         Ok(m)
@@ -261,6 +261,15 @@ mod tests {
         }
         assert_eq!(got, wzor.probki);
         assert!(Mp3::z_bajtow(b"nie mp3".to_vec()).is_err());
+        // MPEG-2.5 8 kHz: format z pierwszej ramki
+        let lsf = include_bytes!("../../karmazyn_mp3/tests/dane/krotki_lsf8k_24.mp3");
+        let mut m = Mp3::z_bajtow(lsf.to_vec()).unwrap();
+        assert_eq!(m.format(), Format::new(8_000, 2).unwrap());
+        let mut n = 0;
+        while let Some(c) = m.czytaj(500) {
+            n += c.len();
+        }
+        assert_eq!(n, karmazyn_mp3::dekoduj_wszystko(lsf).unwrap().probki.len());
     }
 
     #[test]
