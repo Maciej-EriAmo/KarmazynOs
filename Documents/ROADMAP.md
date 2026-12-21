@@ -29,7 +29,7 @@ Płyta `out/KarmazynOS.iso` startuje jądro Linuksa jako nośnik, a PID 1 to `ka
 | N2 | **Python czyta dziennik świata** (`.kafs` w DBase `load_documents`). Bez tego zmiany zrobione po ostatnim `sync` są niewidoczne dla Pythona | — | `cross_check.py`, testy DBase | `SESSION_CONTINUE.md` pkt 4 |
 | N3 | **Bramki zgodności w CI:** `cross_check.py` i `live_check.py` z checkoutem DBase | dostęp CI do DBase | `gate.yml` | `SESSION_CONTINUE.md` pkt 6 |
 | N4 | **Media z `k$`.** Polecenia `db put` / `db get` dla atomów. Najpierw trzeba ustalić źródło i cel w pojęciach Karmazyna | — | `qemu_net.ps1` z put/get | `SESSION_CONTINUE.md` pkt 3 |
-| N5 | **Radiozaur i AstraEdit jako ministrowie.** Dźwięk na atomach (ramka PCM = atom) ✅ D1; wyjście ALSA na płycie ✅ D2; atom 1 s, gra w tle, świat tylko z osiągalnych ✅ D3; dalej własny dekoder MP3, radio HTTP/ICY, edytor `karmazyn_astra` z `editor.rs` | DNS (T1) dla radia | `cargo test` crate'ów, `qemu_audio.ps1` | [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) |
+| N5 | **Radiozaur i AstraEdit jako ministrowie.** Dźwięk na atomach (ramka PCM = atom) ✅ D1; wyjście ALSA na płycie ✅ D2; atom 1 s, gra w tle, świat tylko z osiągalnych ✅ D3; własny dekoder MP3 (MPEG-1) ✅ D4; dalej MPEG-2/2.5, radio HTTP/ICY, edytor `karmazyn_astra` z `editor.rs` | DNS (T1) dla radia | `cargo test` crate'ów, `qemu_audio.ps1` | [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) |
 
 ## Później — duże etapy
 

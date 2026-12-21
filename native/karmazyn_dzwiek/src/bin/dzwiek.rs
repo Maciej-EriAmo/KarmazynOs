@@ -3,6 +3,7 @@
 //! ```text
 //! dzwiek sinus <Hz> <ms> [--do plik.wav] [--format 44100x2]
 //! dzwiek wav <plik.wav> [--do plik.wav]
+//! dzwiek mp3 <plik.mp3> [--do plik.wav]
 //! ```
 //!
 //! Bez `--do` gra na urządzeniu nośnika. Po zakończeniu wypisuje, ile ramek
@@ -10,7 +11,7 @@
 
 use karmazyn_dzwiek::odtwarzacz::{Odtwarzacz, Ustawienia};
 use karmazyn_dzwiek::wyjscie::{self, PlikWav, Wyjscie};
-use karmazyn_dzwiek::zrodlo::{Sinus, Wav, Zrodlo};
+use karmazyn_dzwiek::zrodlo::{Mp3, Sinus, Wav, Zrodlo};
 use karmazyn_dzwiek::Format;
 use karmazyn_substrate::Store;
 
@@ -19,6 +20,7 @@ dzwiek — minister dźwięku KarmazynOS (ramki PCM jako atomy Store)
 
   dzwiek sinus <Hz> <ms> [--do plik.wav] [--format 44100x2]
   dzwiek wav <plik.wav> [--do plik.wav]
+  dzwiek mp3 <plik.mp3> [--do plik.wav]   (własny dekoder MPEG-1 Layer III)
 
 Bez --do gra na urządzeniu nośnika.";
 
@@ -55,6 +57,11 @@ fn run() -> Result<(), String> {
             let p = args.get(1).ok_or("wav: podaj plik")?;
             let b = std::fs::read(p).map_err(|e| format!("wav: {p}: {e}"))?;
             Box::new(Wav::z_bajtow(&b)?)
+        }
+        Some("mp3") => {
+            let p = args.get(1).ok_or("mp3: podaj plik")?;
+            let b = std::fs::read(p).map_err(|e| format!("mp3: {p}: {e}"))?;
+            Box::new(Mp3::z_bajtow(b)?)
         }
         _ => return Err(format!("nieznane polecenie\n\n{POMOC}")),
     };

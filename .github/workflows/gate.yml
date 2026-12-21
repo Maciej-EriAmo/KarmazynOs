@@ -17,7 +17,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       # ASCII-only step names: Unicode arrows broke Actions ("workflow file issue", 0 jobs)
-      - name: cargo test (slab, substrate, lisp, kafd, cynober, shell, kcc, dzwiek)
+      - name: cargo test (slab, substrate, lisp, kafd, cynober, shell, kcc, dzwiek, mp3)
         run: |
           cargo test --manifest-path native/karmazyn_slab/Cargo.toml
           cargo test --manifest-path native/karmazyn_substrate/Cargo.toml
@@ -30,6 +30,8 @@ jobs:
           cargo test --manifest-path toolchain/kcc/Cargo.toml
           # minister dzwieku: ramki PCM jako atomy Store
           cargo test --manifest-path native/karmazyn_dzwiek/Cargo.toml
+          # wlasny dekoder MP3: skroty wyjscia zgodnego z wzorcem, odpornosc na zle dane
+          cargo test --manifest-path native/karmazyn_mp3/Cargo.toml
 
       - name: cargo build release (substrate)
         run: cargo build --release --manifest-path native/karmazyn_substrate/Cargo.toml

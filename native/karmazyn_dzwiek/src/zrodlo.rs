@@ -1,7 +1,7 @@
 //! Źródła próbek. Każde źródło oddaje PCM i16 w swoim formacie.
 //!
-//! Dziś: [`Sinus`] (ton do bramek i prób) oraz [`Wav`] (RIFF PCM 16 bit).
-//! Plan: dekoder MP3 (własny crate) i strumień HTTP/ICY dla Radiozaura.
+//! [`Sinus`] (ton do bramek i prób), [`Wav`] (RIFF PCM 16 bit), [`Mp3`]
+//! (własny dekoder `karmazyn_mp3`). Plan: strumień HTTP/ICY dla Radiozaura.
 
 use crate::format::Format;
 
@@ -138,6 +138,85 @@ impl Zrodlo for Wav {
     }
 }
 
+/// MP3 z bajtów w pamięci (plik). Dekoder dostaje dane kawałkami, jak
+/// z sieci; format zna się po pierwszej ramce. Ramka w innym formacie niż
+/// pierwsza (zmiana częstotliwości albo kanałów) kończy źródło.
+pub struct Mp3 {
+    dekoder: karmazyn_mp3::Dekoder,
+    dane: Vec<u8>,
+    poz: usize,
+    format: Format,
+    gotowe: Vec<i16>,
+    koniec: bool,
+    /// Ramki odrzucone z powodu zmiany formatu.
+    pub inny_format: bool,
+}
+
+const MP3_KAWALEK: usize = 16 * 1024;
+
+impl Mp3 {
+    pub fn z_bajtow(dane: Vec<u8>) -> Result<Self, String> {
+        let mut m = Self {
+            dekoder: karmazyn_mp3::Dekoder::new(),
+            dane,
+            poz: 0,
+            format: Format::CD,
+            gotowe: Vec::new(),
+            koniec: false,
+            inny_format: false,
+        };
+        let r = m.nastepna_ramka()?.ok_or("mp3: brak ramek MPEG-1 Layer III")?;
+        m.format = Format::new(r.czestotliwosc, r.kanaly)?;
+        m.gotowe = r.probki;
+        Ok(m)
+    }
+
+    fn nastepna_ramka(&mut self) -> Result<Option<karmazyn_mp3::Ramka>, String> {
+        loop {
+            if let Some(r) = self.dekoder.ramka().map_err(|e| e.to_string())? {
+                return Ok(Some(r));
+            }
+            if self.poz >= self.dane.len() {
+                if self.koniec {
+                    return Ok(None);
+                }
+                self.koniec = true;
+                self.dekoder.zakoncz();
+                continue;
+            }
+            let k = (self.poz + MP3_KAWALEK).min(self.dane.len());
+            self.dekoder.dopisz(&self.dane[self.poz..k]);
+            self.poz = k;
+        }
+    }
+}
+
+impl Zrodlo for Mp3 {
+    fn format(&self) -> Format {
+        self.format
+    }
+
+    fn czytaj(&mut self, max: usize) -> Option<Vec<i16>> {
+        let k = self.format.kanaly as usize;
+        let max = (max / k * k).max(k);
+        while self.gotowe.len() < max && !self.inny_format {
+            match self.nastepna_ramka() {
+                Ok(Some(r)) if r.czestotliwosc == self.format.czestotliwosc && r.kanaly == self.format.kanaly => {
+                    self.gotowe.extend_from_slice(&r.probki)
+                }
+                Ok(Some(_)) => self.inny_format = true,
+                // koniec danych albo format nieobsługiwany w środku strumienia
+                Ok(None) | Err(_) => break,
+            }
+        }
+        if self.gotowe.is_empty() {
+            return None;
+        }
+        let n = max.min(self.gotowe.len());
+        Some(self.gotowe.drain(..n).collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,6 +246,21 @@ mod tests {
             got.extend(c);
         }
         assert_eq!(got, p);
+    }
+
+    #[test]
+    fn mp3_daje_to_samo_co_dekoder() {
+        let dane = include_bytes!("../../karmazyn_mp3/tests/dane/krotki_joint128.mp3");
+        let wzor = karmazyn_mp3::dekoduj_wszystko(dane).unwrap();
+        let mut m = Mp3::z_bajtow(dane.to_vec()).unwrap();
+        assert_eq!(m.format(), Format::new(44_100, 2).unwrap());
+        let mut got = Vec::new();
+        while let Some(c) = m.czytaj(1001) {
+            assert_eq!(c.len() % 2, 0);
+            got.extend(c);
+        }
+        assert_eq!(got, wzor.probki);
+        assert!(Mp3::z_bajtow(b"nie mp3".to_vec()).is_err());
     }
 
     #[test]

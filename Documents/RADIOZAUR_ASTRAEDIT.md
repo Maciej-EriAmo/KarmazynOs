@@ -1,6 +1,6 @@
 # Radiozaur i AstraEdit w KarmazynOs — plan
 
-**Stan:** 2026-12-21 · D1 (#142) i D2 (#143) połączone, D3 na gałęzi `feat/dzwiek-d3` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
+**Stan:** 2026-12-21 · D1–D3 połączone (#142–#144), D4 (dekoder MP3, MPEG-1) na gałęzi `feat/mp3` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
 
 Dwa programy przechodzą do KarmazynOs jako ministrowie:
 
@@ -148,7 +148,8 @@ F5 w AstraEdit na płycie = `run` / `tool` na bąblu kodu (Lua, Lisp) w tym samy
 | D1 | `karmazyn_dzwiek`: atomy, sinus, WAV, plik, `waveOut` hosta ✅ | — | `cargo test` (17), `dzwiek sinus` na hoście |
 | D2 | Wyjście ALSA (ioctl) + moduły `snd` w płycie + polecenie `dzwiek sinus` (blokuje konsolę, do 10 s) ✅ | D1 | `qemu_audio.ps1` → `QEMU_AUDIO_OK` |
 | D3 | Atom 1 s, wątek wyjścia (`dzwiek sinus` w tle, `dzwiek stop`), świat tylko z atomów osiągalnych ✅ | D2 | `qemu_audio.ps1` (dwa tony, stop), `qemu_disk.ps1` (wolny atom poza światem), `cross_check.py` |
-| D4 | `karmazyn_mp3`: Layer III (MPEG-1/2/2.5, CBR/VBR), bez `unsafe` | — | wektory zgodności ISO 11172-4 (błąd RMS), fuzz krótkich i uciętych ramek |
+| D4 | `karmazyn_mp3`: Layer III MPEG-1 (CBR/VBR, mono/stereo/MS, bloki krótkie), bez `unsafe`; źródło `zrodlo::Mp3` w `karmazyn_dzwiek` ✅ | — | zgodność z ffmpeg (mpv) 97,6–101 dB SNR, różnica ≤ 1 LSB na 9 wektorach; skróty w `tests/wektory.rs`; losowe uszkodzenia i ucięcia |
+| D4b | MPEG-2/2.5 (LSF: 8–24 kHz, niskie bitrate radia), czynniki skali LSF, intensywność LSF | D4 | jak D4, wektory 16/22,05/24 kHz i 8/11/12 kHz |
 | R1 | `karmazyn_radio`: HTTP/1.1 + ICY, stacje jako atomy | D3, D4, DNS (T1) | serwer testowy na hoście (`python -m http.server` z plikiem MP3 i nagłówkami ICY) → `qemu_audio.ps1 -Radio` |
 | R2 | Radio-Browser, ulubione, skóra Lua `radio`, servitor `radio` | R1 | jak R1 + wyszukiwanie z atrapą API |
 | R3 | TLS (decyzja: własny czy obcy) | R1 | osobny plan |

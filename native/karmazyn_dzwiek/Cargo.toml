@@ -16,6 +16,8 @@ path = "src/bin/dzwiek.rs"
 
 [dependencies]
 karmazyn_substrate = { path = "../karmazyn_substrate" }
+# własny dekoder MP3 (minister dekodowania)
+karmazyn_mp3 = { path = "../karmazyn_mp3" }
 # bez obcych crate'ów: dekodery i wyjścia są własne (Tor B)
 
 [target.'cfg(target_os = "linux")'.dependencies]
