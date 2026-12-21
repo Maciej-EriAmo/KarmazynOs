@@ -96,7 +96,10 @@ function Invoke-Boot([object[]]$cmds, [int]$port) {
                 }
             } elseif ($next -is [hashtable]) {
                 if ($text.Substring($mark) -match $next.after) {
-                    $p = [Text.Encoding]::UTF8.GetBytes($next.send)
+                    # {1} w send = pierwsza grupa z after (np. id nowego atomu)
+                    $send = $next.send
+                    if ($Matches.Count -gt 1) { $send = $send.Replace('{1}', $Matches[1]) }
+                    $p = [Text.Encoding]::UTF8.GetBytes($send)
                     $stream.Write($p, 0, $p.Length)
                     $i++
                     $mark = $text.Length
@@ -153,7 +156,10 @@ $atoms = $seeds + 9
 # jądra — obraz płyty nie może go zawierać. Nowy dysk: hasło dwa razy.
 $haslo = "karmazyn-test-haslo"
 $one = Invoke-Boot @(@{ after = 'nowe hasło klucza: '; send = "$haslo`n" },
-    @{ after = 'powtórz hasło: '; send = "$haslo`n" }, "disk", "atom trwaly hej 80", $prog, $tool, $lib, $suma, $link, $nano,
+    @{ after = 'powtórz hasło: '; send = "$haslo`n" }, "disk",
+    # świat trzyma osiągalne: trwaly jest związany w korzeniu, wolny nie
+    "bubble trwale", "root @trwale", "atom trwaly hej 80", @{ after = 'aid=(\d+) state='; send = "bind @trwale x {1}`n" },
+    "atom wolny luzem 80", $prog, $tool, $lib, $suma, $link, $nano,
     "edit kursor", @{ after = 'L1:1'; send = "return a" }, @{ after = 'L1:9'; send = $keys },
     "lua return karmazyn.code.read('kursor')", $svc, "servitor up licznik", "tick 2", "sync",
     "lua karmazyn.fs.write('dev','po_sync','txt','autosync ok')", "disk") 45471
@@ -164,7 +170,13 @@ if ($one -notmatch 'aid=(\d+) state=') {
     exit 1
 }
 $aid = $Matches[1]
-$two = Invoke-Boot @(@{ after = 'hasło klucza: '; send = "$haslo`n" }, "info $aid", "assert has $aid", "lua return load(karmazyn.code.read('hello'))()('swiat')",
+$ids = [regex]::Matches($one, 'aid=(\d+) state=') | ForEach-Object { $_.Groups[1].Value }
+if ($ids.Count -lt 2) {
+    Write-Host "BRAK: aid atomu wolny"
+    exit 1
+}
+$wolny = $ids[1]
+$two = Invoke-Boot @(@{ after = 'hasło klucza: '; send = "$haslo`n" }, "info $aid", "assert has $aid", "assert nohas $wolny", "lua return load(karmazyn.code.read('hello'))()('swiat')",
     "tool powitanie Karmazyn", "tool suma 40 2", "tool razy 6 9", "lua return karmazyn.code.read('razy')",
     "tool kursor Hej", "lua return karmazyn.fs.read('dev','po_sync')", "servitor",
     @{ wait = 7; send = "lua return 'kroki='..tostring(k)" }, "dziennik 400", "disk") 45472
@@ -203,7 +215,9 @@ $checks = [ordered]@{
     'edit rysuje przyrost' = $one -match '\x1b\[1;1Hreturn a\x1b\[K\x1b\[23;1H\x1b\[7m[^\x1b]*L1:9'
     'edit treść'           =$one -match "local a = \.\.\.\r?\nreturn a\.\.' kursor'"
     'restore'              = ($two -match "disk — /dev/vda ext4 → /data, klucz odblokowany, świat /data/cynober/worlds/karmazyn\.kafd atoms=(\d+)") -and ([int]$Matches[1] -gt $atoms)
-    'atom'                 = ($two -match 's=trwaly e=hej') -and ($two -match 'assert ok')
+    'atom'                 = ($two -match 's=trwaly e=hej') -and ($one -match 'bound x → \d+ in bubble')
+    # atom bez wiązania jest w drodze do vacuum: nie idzie do świata
+    'wolny poza światem'   = ([regex]::Matches($two, '(?m)^assert ok').Count -ge 2) -and ($two -notmatch 'assert FAILED')
     'program bąbla'        = $two -match '(?m)^hej swiat'
     'tool po etykiecie'    = $two -match '(?m)^witaj Karmazyn'
     'require powiązanie'   = $two -match '(?m)^42\s*$'

@@ -118,7 +118,10 @@ fn write(dir: &Path) -> karmazyn_kafd::Result<()> {
     s.atom_set_guest(b, 3, Some(b"return 1".to_vec()));
     let fs_root = s.bubble_new("fs", None);
     s.set_root(fs_root);
+    // katalog pod korzeniem też jest korzeniem (jak vfs: reach idzie w górę),
+    // bo świat trzyma tylko atomy osiągalne
     let bin = s.bubble_new("bin", Some(fs_root));
+    s.set_root(bin);
     s.bind(bin, "hej", b).map_err(|e| karmazyn_kafd::Error(e.into()))?;
     s.bind(fs_root, "x", a).map_err(|e| karmazyn_kafd::Error(e.into()))?;
     let crypt = Crypt { world: None, encrypt: Some(true), master: None };

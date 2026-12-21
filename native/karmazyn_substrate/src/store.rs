@@ -493,6 +493,14 @@ impl Store {
         g.apply_reach(&reach, reap);
     }
 
+    /// Atomy osiągalne teraz: korzenie, ich rodzice, haki `env_of`
+    /// i `extra_reach` — ten sam rachunek co [`Self::tick`]. Nie zmienia
+    /// stanu, nie grzeje. Haki działają poza mutexem, jak w ticku.
+    pub fn reachable(&self) -> HashSet<AtomId> {
+        let snap = self.lock().reach_snap();
+        snap.reach()
+    }
+
     pub fn settle(&self, n: u32) {
         for _ in 0..n {
             self.tick();

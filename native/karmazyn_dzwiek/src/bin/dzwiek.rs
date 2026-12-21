@@ -69,8 +69,8 @@ fn run() -> Result<(), String> {
     store.settle(60);
     let st = store.stats();
     println!(
-        "dzwiek: {} ramek ({} ms, {}), epok {}, atomów zebranych {}, żywych {}",
-        stan.zagrane_ramki,
+        "dzwiek: {} atomów ({} ms, {}), epok {}, atomów zebranych {}, żywych {}",
+        stan.zagrane_atomy,
         stan.zagrane_ms,
         f.opis(),
         stan.epoki,

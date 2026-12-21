@@ -2,9 +2,11 @@
 #
 # Przebieg 1: QEMU z virtio-sound-pci i audiodev wav (wyjście karty trafia do
 # pliku). Na serialu: `dzwiek` pokazuje urządzenie, `dzwiek sinus 440 1500`
-# gra przez ALSA (ioctl, bez libasound), zły argument daje usage, potem
-# `lua return 6*7` = 42. Nagrany WAV musi mieć >= 1,2 s dźwięku o częstotliwości
-# 440 Hz (+-10, przejścia przez zero).
+# gra w tle przez ALSA (ioctl, bez libasound) i konsola od razu odpowiada
+# (`lua return 6*7` = 42 w trakcie), po chwili `dzwiek` = koniec 1500 ms.
+# Potem `dzwiek sinus 880 60000` i `dzwiek stop` po ok. 1 s. Zły argument daje
+# usage. Nagrany WAV: pierwszy odcinek >= 1,2 s i 440 +-10 Hz (przejścia przez
+# zero), drugi odcinek 880 +-20 Hz i krótszy niż 5 s (stop działa).
 # Przebieg 2 (negatywny): bez karty `dzwiek sinus` = czytelny błąd, PID 1 żyje
 # (`lua return 6*7` = 42).
 #
@@ -42,8 +44,8 @@ function Connect-Tcp([int]$port, [int]$seconds) {
     return $null
 }
 
-# Jeden rozruch: kroki @{ expect = regex; send = linia }; wysyła linię, gdy
-# serial pokaże regex. Na końcu `quit` przez monitor QEMU (plik WAV dostaje
+# Jeden rozruch: kroki @{ expect = regex; send = linia; wait = s }; wysyła
+# linię, gdy serial pokaże regex (po `wait` sekundach, jeśli podane). Na końcu `quit` przez monitor QEMU (plik WAV dostaje
 # poprawny nagłówek przy zamknięciu). Zwraca tekst serialu.
 function Invoke-Board([string[]]$extra, [object[]]$steps, [string]$doneRegex, [int]$seconds) {
     $sport = 45460
@@ -91,6 +93,7 @@ function Invoke-Board([string[]]$extra, [object[]]$steps, [string]$doneRegex, [i
             }
             # regex kroku sprawdzany tylko na tekście po poprzednim wysłaniu
             if ($i -lt $steps.Count -and $text.Substring($mark) -match $steps[$i].expect) {
+                if ($steps[$i].wait) { Start-Sleep -Seconds $steps[$i].wait }
                 $mark = $text.Length
                 $payload = [Text.Encoding]::UTF8.GetBytes($steps[$i].send + "`n")
                 $stream.Write($payload, 0, $payload.Length)
@@ -114,32 +117,47 @@ function Invoke-Board([string[]]$extra, [object[]]$steps, [string]$doneRegex, [i
     return $text
 }
 
-# Analiza WAV z QEMU: lewy kanał, odcinek głośny (|x| > 1000), przejścia przez zero.
+# Analiza WAV z QEMU. Wyjście wav zapisuje tylko czas, gdy strumień gra
+# (cisza między odtworzeniami znika), więc tony dzielimy po częstotliwości:
+# okna 50 ms lewego kanału, w każdym przejścia przez zero; kolejne głośne
+# okna o podobnej częstotliwości (+-15%) to jeden odcinek, odcinki krótsze
+# niż 2 okna (przejścia) odpadają.
 function Measure-Wav([string]$path) {
     $b = [IO.File]::ReadAllBytes($path)
-    if ($b.Length -lt 48) { return $null }
+    if ($b.Length -lt 48) { return @() }
     $rate = [BitConverter]::ToInt32($b, 24)
     $ch = [BitConverter]::ToInt16($b, 22)
     $frames = [int](($b.Length - 44) / (2 * $ch))
-    $first = -1
-    $last = -1
-    for ($f = 0; $f -lt $frames; $f++) {
-        $v = [BitConverter]::ToInt16($b, 44 + $f * 2 * $ch)
-        if ([Math]::Abs([int]$v) -gt 1000) {
-            if ($first -lt 0) { $first = $f }
-            $last = $f
+    $win = [int]($rate / 20)
+    $okna = @()
+    for ($o = 0; $o + $win -le $frames; $o += $win) {
+        $cross = 0
+        $peak = 0
+        # od ostatniej próbki poprzedniego okna: przejście na styku też się liczy
+        $prev = [BitConverter]::ToInt16($b, 44 + [Math]::Max($o - 1, 0) * 2 * $ch)
+        for ($f = $o; $f -lt $o + $win; $f++) {
+            $v = [BitConverter]::ToInt16($b, 44 + $f * 2 * $ch)
+            if ([Math]::Abs([int]$v) -gt $peak) { $peak = [Math]::Abs([int]$v) }
+            if (($prev -lt 0 -and $v -ge 0) -or ($prev -ge 0 -and $v -lt 0)) { $cross++ }
+            $prev = $v
         }
+        $okna += , @{ glosne = ($peak -gt 1000); hz = $cross / 2.0 * 20 }
     }
-    if ($first -lt 0) { return @{ rate = $rate; ch = $ch; sekundy = 0; hz = 0 } }
-    $cross = 0
-    $prev = [BitConverter]::ToInt16($b, 44 + $first * 2 * $ch)
-    for ($f = $first + 1; $f -le $last; $f++) {
-        $v = [BitConverter]::ToInt16($b, 44 + $f * 2 * $ch)
-        if (($prev -lt 0 -and $v -ge 0) -or ($prev -ge 0 -and $v -lt 0)) { $cross++ }
-        $prev = $v
+    $segs = @()
+    $cur = $null
+    foreach ($w in $okna + @(@{ glosne = $false; hz = 0 })) {
+        $same = $cur -and $w.glosne -and [Math]::Abs($w.hz - $cur.hz) -le 0.15 * $cur.hz
+        if ($same) {
+            $cur.n++
+            $cur.suma += $w.hz
+            continue
+        }
+        if ($cur -and $cur.n -ge 2) {
+            $segs += , @{ rate = $rate; ch = $ch; sekundy = $cur.n / 20.0; hz = $cur.suma / $cur.n }
+        }
+        $cur = if ($w.glosne) { @{ n = 1; hz = $w.hz; suma = $w.hz } } else { $null }
     }
-    $sec = ($last - $first + 1) / [double]$rate
-    return @{ rate = $rate; ch = $ch; sekundy = $sec; hz = ($cross / 2.0) / $sec }
+    return $segs
 }
 
 # --- przebieg 1: karta virtio-sound, wyjście do pliku
@@ -147,12 +165,17 @@ $wav = Join-Path $Repo "out\karmazyn-audio.wav"
 if (Test-Path $wav) { Remove-Item $wav -Force }
 $steps1 = @(
     @{ expect = 'k\$ '; send = "dzwiek" },
-    @{ expect = 'dzwiek: urz.dzenie /dev/snd/pcmC\d+D\d+p'; send = "dzwiek sinus 440 1500" },
-    @{ expect = 'dzwiek: \d+ ramek'; send = "dzwiek sinus 440 0" },
-    @{ expect = 'usage: dzwiek sinus'; send = "lua return 6*7" }
+    @{ expect = 'dzwiek: urz.dzenie /dev/snd/pcmC\d+D\d+p; cisza'; send = "dzwiek sinus 440 1500" },
+    # konsola odpowiada, gdy dźwięk gra
+    @{ expect = 'dzwiek: gra sinus 440 Hz'; send = "lua return 6*7" },
+    @{ expect = '(?m)^42\s*$'; send = "dzwiek"; wait = 4 },
+    @{ expect = 'dzwiek: urz.dzenie [^;]+; koniec: 1500 ms'; send = "dzwiek sinus 880 60000" },
+    @{ expect = 'dzwiek: gra sinus 880 Hz'; send = "dzwiek stop"; wait = 1 },
+    @{ expect = 'dzwiek: zatrzymano po \d+ ms'; send = "dzwiek sinus 440 0" },
+    @{ expect = 'usage: dzwiek sinus'; send = "lua return 7*8" }
 )
 $audio = @("-audiodev", "wav,id=snd0,path=$wav", "-device", "virtio-sound-pci,audiodev=snd0")
-$t1 = Invoke-Board $audio $steps1 '(?m)^42\s*$' 120
+$t1 = Invoke-Board $audio $steps1 '(?m)^56\s*$' 150
 Write-Host "=== przebieg 1 (virtio-sound) ==="
 Write-Host $t1
 
@@ -166,20 +189,27 @@ Write-Host "=== przebieg 2 (bez karty) ==="
 Write-Host $t2
 
 $fail = @()
-if ($t1 -notmatch 'dzwiek: urz.dzenie /dev/snd/pcmC\d+D\d+p') { $fail += "brak urządzenia /dev/snd w przebiegu 1" }
-if ($t1 -notmatch 'dzwiek: 75 ramek \(1500 ms, 44100x2\)') { $fail += "sinus nie zagrał 75 ramek" }
+if ($t1 -notmatch 'dzwiek: urz.dzenie /dev/snd/pcmC\d+D\d+p; cisza') { $fail += "brak urządzenia /dev/snd w przebiegu 1" }
+if ($t1 -notmatch 'dzwiek: gra sinus 440 Hz, 1500 ms \(44100x2\)') { $fail += "sinus nie ruszył w tle" }
+if ($t1 -notmatch '(?m)^42\s*$') { $fail += "konsola nie odpowiada, gdy gra dźwięk" }
+if ($t1 -notmatch 'koniec: 1500 ms, atomów 2,') { $fail += "sinus nie skończył po 1500 ms (2 atomy)" }
+if ($t1 -notmatch 'dzwiek: zatrzymano po \d+ ms') { $fail += "dzwiek stop nie zatrzymał" }
 if ($t1 -notmatch 'usage: dzwiek sinus') { $fail += "zły argument bez usage" }
-if ($t1 -notmatch '(?m)^42\s*$') { $fail += "PID 1 nie odpowiada po dźwięku" }
+if ($t1 -notmatch '(?m)^56\s*$') { $fail += "PID 1 nie odpowiada po dźwięku" }
 if (-not (Test-Path $wav)) {
     $fail += "QEMU nie zapisał $wav"
 } else {
-    $m = Measure-Wav $wav
-    if (-not $m) {
-        $fail += "pusty WAV"
+    $segs = @(Measure-Wav $wav)
+    foreach ($m in $segs) {
+        Write-Host ("WAV: {0} Hz x{1}, odcinek {2:N2} s, częstotliwość {3:N1} Hz" -f $m.rate, $m.ch, $m.sekundy, $m.hz)
+    }
+    if ($segs.Count -ne 2) {
+        $fail += "w nagraniu $($segs.Count) odcinków dźwięku zamiast 2"
     } else {
-        Write-Host ("WAV: {0} Hz x{1}, dźwięk {2:N2} s, częstotliwość {3:N1} Hz" -f $m.rate, $m.ch, $m.sekundy, $m.hz)
-        if ($m.sekundy -lt 1.2) { $fail += ("za krótki dźwięk: {0:N2} s" -f $m.sekundy) }
-        if ([Math]::Abs($m.hz - 440) -gt 10) { $fail += ("częstotliwość {0:N1} Hz zamiast 440" -f $m.hz) }
+        if ($segs[0].sekundy -lt 1.2) { $fail += ("za krótki pierwszy ton: {0:N2} s" -f $segs[0].sekundy) }
+        if ([Math]::Abs($segs[0].hz - 440) -gt 10) { $fail += ("pierwszy ton {0:N1} Hz zamiast 440" -f $segs[0].hz) }
+        if ([Math]::Abs($segs[1].hz - 880) -gt 20) { $fail += ("drugi ton {0:N1} Hz zamiast 880" -f $segs[1].hz) }
+        if ($segs[1].sekundy -ge 5) { $fail += ("stop nie uciął drugiego tonu: {0:N2} s" -f $segs[1].sekundy) }
     }
 }
 if ($t2 -notmatch 'dzwiek: brak urz.dzenia') { $fail += "bez karty brak czytelnego błędu" }

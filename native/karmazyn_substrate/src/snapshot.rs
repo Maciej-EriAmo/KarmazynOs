@@ -119,6 +119,20 @@ impl Store {
         }
     }
 
+    /// Migawka tego, co ma trwać: tylko atomy osiągalne ([`Store::reachable`])
+    /// i wiązania do nich. Bąble zostają wszystkie (reach idzie w górę przez
+    /// rodziców). Atom nieosiągalny jest już tylko na drodze do vacuum,
+    /// więc nie należy do trwałego świata — np. zagrane ramki dźwięku.
+    /// Liczniki (`next_atom`, `reaped`, `ticks`) są z całego Store, więc
+    /// id nie wracają po wczytaniu.
+    pub fn export_snapshot_reachable(&self) -> StoreSnapshot {
+        let reach = self.reachable();
+        let mut snap = self.export_snapshot();
+        snap.atoms.retain(|a| reach.contains(&a.id));
+        snap.binds.retain(|b| reach.contains(&b.aid));
+        snap
+    }
+
     /// Replace store content from snapshot (hooks cleared / kept empty).
     pub fn import_snapshot(&self, snap: &StoreSnapshot) {
         let mut g = self.lock();
@@ -520,6 +534,32 @@ fn split_fields(line: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::Store;
+
+    #[test]
+    fn reachable_snapshot_drops_orphans_keeps_ids() {
+        let s = Store::new(true);
+        let root = s.bubble_new("r", None);
+        s.set_root(root);
+        let kept = s.atom_new("k", "v", T_INIT);
+        s.bind(root, "k", kept).unwrap();
+        // gorący, ale bez wiązania: żyje, a do świata nie idzie
+        let orphan = s.atom_new("o", "v", T_INIT);
+        // wiązanie w bąblu, który nie jest korzeniem ani rodzicem korzenia
+        let side = s.bubble_new("side", None);
+        let lost = s.atom_new("l", "v", T_INIT);
+        s.bind(side, "l", lost).unwrap();
+        // przez hak gościa
+        let hooked = s.atom_new("h", "v", T_INIT);
+        s.register_extra_reach("t", move || vec![hooked]);
+
+        let snap = s.export_snapshot_reachable();
+        let ids: Vec<_> = snap.atoms.iter().map(|a| a.id).collect();
+        assert_eq!(ids, vec![kept, hooked]);
+        assert!(snap.binds.iter().all(|b| b.aid == kept));
+        assert_eq!(snap.bubbles.len(), 2);
+        assert!(snap.next_atom > orphan.max(lost));
+        assert!(s.has_atom(orphan), "eksport nie zmienia Store");
+    }
 
     #[test]
     fn snapshot_roundtrip_text() {
