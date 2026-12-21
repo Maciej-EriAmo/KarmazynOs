@@ -1,0 +1,24 @@
+[package]
+name = "karmazyn_dzwiek"
+version = "0.1.0"
+edition = "2021"
+authors = ["Maciej Mazur"]
+description = "KarmazynOS — minister dźwięku: ramki PCM jako atomy Store (T×reach), źródła i wyjścia"
+license = "MIT"
+repository = "https://github.com/Maciej-EriAmo/KarmazynOs"
+
+[lib]
+name = "karmazyn_dzwiek"
+
+[[bin]]
+name = "dzwiek"
+path = "src/bin/dzwiek.rs"
+
+[dependencies]
+karmazyn_substrate = { path = "../karmazyn_substrate" }
+# bez obcych crate'ów: dekodery i wyjścia są własne (Tor B)
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

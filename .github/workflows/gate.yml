@@ -17,7 +17,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       # ASCII-only step names: Unicode arrows broke Actions ("workflow file issue", 0 jobs)
-      - name: cargo test (slab, substrate, lisp, kafd, cynober, shell, kcc)
+      - name: cargo test (slab, substrate, lisp, kafd, cynober, shell, kcc, dzwiek)
         run: |
           cargo test --manifest-path native/karmazyn_slab/Cargo.toml
           cargo test --manifest-path native/karmazyn_substrate/Cargo.toml
@@ -28,6 +28,8 @@ jobs:
           cargo test --manifest-path native/karmazyn_cynober/Cargo.toml
           cargo test --manifest-path native/karmazyn_shell/Cargo.toml
           cargo test --manifest-path toolchain/kcc/Cargo.toml
+          # minister dzwieku: ramki PCM jako atomy Store
+          cargo test --manifest-path native/karmazyn_dzwiek/Cargo.toml
 
       - name: cargo build release (substrate)
         run: cargo build --release --manifest-path native/karmazyn_substrate/Cargo.toml
