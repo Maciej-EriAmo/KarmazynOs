@@ -1,0 +1,23 @@
+[package]
+name = "karmazyn_mp3"
+version = "0.1.0"
+edition = "2021"
+authors = ["Maciej Mazur"]
+description = "KarmazynOS — własny dekoder MP3 (MPEG-1 Layer III), bez unsafe i bez obcych crate'ów"
+license = "MIT"
+repository = "https://github.com/Maciej-EriAmo/KarmazynOs"
+
+[lib]
+name = "karmazyn_mp3"
+
+[[bin]]
+name = "mp3"
+path = "src/bin/mp3.rs"
+
+[dependencies]
+# brak: tablice normy są w źródle (narzedzia/ je generują i sprawdzają)
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

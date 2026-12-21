@@ -6,9 +6,14 @@ version = 4
 name = "karmazyn_dzwiek"
 version = "0.1.0"
 dependencies = [
+ "karmazyn_mp3",
  "karmazyn_substrate",
  "libc",
 ]
+
+[[package]]
+name = "karmazyn_mp3"
+version = "0.1.0"
 
 [[package]]
 name = "karmazyn_slab"
