@@ -1,4 +1,5 @@
-//! Minister dekodowania MP3 KarmazynOS: własny dekoder MPEG-1 Layer III.
+//! Minister dekodowania MP3 KarmazynOS: własny dekoder Layer III
+//! (MPEG-1, MPEG-2 i MPEG-2.5).
 //!
 //! Bez `unsafe`, bez obcych crate'ów (Tor B: świat składa `rustc` z własnych
 //! crate'ów). Dane z normy ISO/IEC 11172-3 (tablice Huffmana B.7, okno
@@ -11,10 +12,11 @@
 //! Złe dane (sieć, plik) nie panikują: śmieci między ramkami są pomijane,
 //! zła granula daje ciszę, bufory mają limity ([`dekoder::MAX_BUFOR`]).
 //!
-//! Stan: MPEG-1 (32 / 44,1 / 48 kHz), mono, stereo, joint stereo (MS
+//! Stan: MPEG-1 (32 / 44,1 / 48 kHz), MPEG-2 LSF (16 / 22,05 / 24 kHz),
+//! MPEG-2.5 (8 / 11,025 / 12 kHz), mono, stereo, joint stereo (MS
 //! i intensywność), bloki długie, krótkie i mieszane, CRC pomijane,
-//! rezerwuar bitów, ID3v2, Xing/Info/VBRI. Jeszcze nie: MPEG-2/2.5 (LSF),
-//! format wolny.
+//! rezerwuar bitów, ID3v2, Xing/Info/VBRI. Jeszcze nie: format wolny,
+//! przycinanie gapless z tagu LAME.
 
 #![forbid(unsafe_code)]
 

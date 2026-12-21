@@ -20,7 +20,7 @@ dzwiek — minister dźwięku KarmazynOS (ramki PCM jako atomy Store)
 
   dzwiek sinus <Hz> <ms> [--do plik.wav] [--format 44100x2]
   dzwiek wav <plik.wav> [--do plik.wav]
-  dzwiek mp3 <plik.mp3> [--do plik.wav]   (własny dekoder MPEG-1 Layer III)
+  dzwiek mp3 <plik.mp3> [--do plik.wav]   (własny dekoder MP3: MPEG-1/2/2.5)
 
 Bez --do gra na urządzeniu nośnika.";
 

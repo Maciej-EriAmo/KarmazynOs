@@ -19,13 +19,15 @@ pub const MAX_REZERWUAR: usize = 2048;
 pub struct Ramka {
     pub czestotliwosc: u32,
     pub kanaly: u16,
-    /// Próbki przeplatane (L, R, L, R…), 1152 na kanał dla MPEG-1.
+    /// Próbki przeplatane (L, R, L, R…): na kanał 1152 (MPEG-1) albo 576
+    /// (MPEG-2/2.5).
     pub probki: Vec<i16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Blad {
-    /// Poprawna ramka, ale format jeszcze nieobsługiwany (np. MPEG-2 LSF).
+    /// Zarezerwowane dla formatów spoza dekodera. Dziś nieużywane: format
+    /// wolny (bitrate 0) jest pomijany jak śmieci.
     Nieobslugiwane(String),
 }
 
@@ -111,13 +113,6 @@ impl Dekoder {
                 return Ok(None);
             };
             let ramka: Vec<u8> = self.bufor.drain(..dl).collect();
-            if h.wersja != Wersja::Mpeg1 {
-                return Err(Blad::Nieobslugiwane(format!(
-                    "{} {} Hz (MPEG-2/2.5 LSF jeszcze nie)",
-                    if h.wersja == Wersja::Mpeg2 { "MPEG-2" } else { "MPEG-2.5" },
-                    h.czestotliwosc
-                )));
-            }
             let pierwsza = std::mem::replace(&mut self.pierwsza, false);
             if pierwsza && naglowek_vbr(&h, &ramka) {
                 continue;
@@ -177,10 +172,16 @@ impl Dekoder {
         let kanaly = h.kanaly();
         let start_si = 4 + if h.crc { 2 } else { 0 };
         let mut b = Bity::new(&ramka[start_si..]);
-        let si = warstwa3::side_info_mpeg1(&mut b, kanaly);
+        let mpeg1 = h.wersja == Wersja::Mpeg1;
+        let si = if mpeg1 {
+            warstwa3::side_info_mpeg1(&mut b, kanaly)
+        } else {
+            warstwa3::side_info_lsf(&mut b, kanaly)
+        };
         let dane = &ramka[(start_si + h.side_info()).min(ramka.len())..];
 
-        let mut probki = vec![0i16; 1152 * kanaly];
+        let granul = if mpeg1 { 2 } else { 1 };
+        let mut probki = vec![0i16; 576 * granul * kanaly];
         let mdb = si.main_data_begin;
         let gotowe = mdb <= self.rezerwuar.len();
         if gotowe {
@@ -201,14 +202,17 @@ impl Dekoder {
         Ramka { czestotliwosc: h.czestotliwosc, kanaly: kanaly as u16, probki }
     }
 
-    /// Dwie granule po 576 próbek na kanał. `false` = któraś była zła (cisza).
+    /// Granule (2 w MPEG-1, 1 w LSF) po 576 próbek na kanał. `false` =
+    /// któraś była zła (cisza).
     fn granule(&mut self, h: &Naglowek, si: &warstwa3::SideInfo, glowne: &[u8], probki: &mut [i16]) -> bool {
         let kanaly = h.kanaly();
         let ic = h.indeks_czest;
         let mut b = Bity::new(glowne);
         let mut skale = [Skale::default(); 2];
         let mut dobre = true;
-        for gr in 0..2 {
+        let mpeg1 = h.wersja == Wersja::Mpeg1;
+        let intens = h.tryb == crate::naglowek::TRYB_JOINT && h.tryb_ext & 1 != 0;
+        for gr in 0..if mpeg1 { 2 } else { 1 } {
             let mut xr = [[0f32; 576]; 2];
             let mut is = [0i32; 576];
             let mut ok = [true; 2];
@@ -221,7 +225,11 @@ impl Dekoder {
                     b.ustaw(koniec);
                     continue;
                 }
-                warstwa3::skale_mpeg1(&mut b, g, gr, &si.scfsi[ch], &mut skale[ch]);
+                if mpeg1 {
+                    warstwa3::skale_mpeg1(&mut b, g, gr, &si.scfsi[ch], &mut skale[ch]);
+                } else {
+                    warstwa3::skale_lsf(&mut b, g, intens && ch == 1, &mut skale[ch]);
+                }
                 if b.poz() > koniec || warstwa3::huffman_granuli(&mut b, g, ic, koniec, &mut is).is_none() {
                     ok[ch] = false;
                     b.ustaw(koniec);
@@ -347,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn mpeg2_zglasza_brak_obslugi() {
+    fn mpeg2_puste_ramki_to_cisza() {
         let mut dane = Vec::new();
         for _ in 0..3 {
             dane.extend_from_slice(&[0xFF, 0xF3, 0x80, 0xC0]);
@@ -355,6 +363,35 @@ mod tests {
         }
         let mut d = Dekoder::new();
         d.dopisz(&dane);
-        assert!(matches!(d.ramka(), Err(Blad::Nieobslugiwane(_))));
+        d.zakoncz();
+        let mut ile = 0;
+        while let Some(r) = d.ramka().unwrap() {
+            assert_eq!((r.czestotliwosc, r.kanaly, r.probki.len()), (22_050, 1, 576));
+            assert!(r.probki.iter().all(|s| *s == 0));
+            ile += 1;
+        }
+        assert_eq!(ile, 3);
+    }
+
+    #[test]
+    fn lsf_z_losowa_trescia_nie_panikuje() {
+        // MPEG-2 22,05 kHz 64 kb/s i MPEG-2.5 8 kHz 16 kb/s, różne tryby
+        let mut x: u32 = 99;
+        let mut dane = Vec::new();
+        for n in 0..400 {
+            let (b1, b2, dl) = if n % 2 == 0 { (0xF3u8, 0x80u8, 208) } else { (0xE3, 0x28, 144) };
+            dane.extend_from_slice(&[0xFF, b1, b2, [0x64u8, 0x54, 0x04, 0xC4][n % 4]]);
+            for _ in 0..dl - 4 {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                dane.push((x >> 16) as u8);
+            }
+        }
+        let mut d = Dekoder::new();
+        for kawalek in dane.chunks(3000) {
+            d.dopisz(kawalek);
+            while let Ok(Some(r)) = d.ramka() {
+                assert_eq!(r.probki.len(), 576 * r.kanaly as usize);
+            }
+        }
     }
 }

@@ -3,7 +3,7 @@ name = "karmazyn_mp3"
 version = "0.1.0"
 edition = "2021"
 authors = ["Maciej Mazur"]
-description = "KarmazynOS — własny dekoder MP3 (MPEG-1 Layer III), bez unsafe i bez obcych crate'ów"
+description = "KarmazynOS — własny dekoder MP3 (Layer III: MPEG-1, MPEG-2, MPEG-2.5), bez unsafe i bez obcych crate'ów"
 license = "MIT"
 repository = "https://github.com/Maciej-EriAmo/KarmazynOs"
 
