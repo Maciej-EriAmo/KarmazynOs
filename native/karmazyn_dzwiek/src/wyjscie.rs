@@ -3,8 +3,8 @@
 //! - [`Pamiec`]: do testów,
 //! - [`PlikWav`]: zapis do pliku WAV (próba bez głośnika),
 //! - [`systemowe`]: urządzenie nośnika. Na Windows hosta: winmm `waveOut`.
-//!   Na płycie (Linux jako nośnik): plan, surowe ioctl na `/dev/snd/pcmC*D*p`
-//!   bez libasound (patrz `Documents/RADIOZAUR_ASTRAEDIT.md`).
+//!   Na płycie (Linux jako nośnik): surowe ioctl ALSA na `/dev/snd/pcmC*D*p`
+//!   bez libasound ([`crate::alsa`]).
 
 use crate::format::{do_bajtow, Format};
 
@@ -82,10 +82,14 @@ pub fn systemowe(format: Format) -> Result<Box<dyn Wyjscie>, String> {
     {
         Ok(Box::new(winmm::WaveOut::otworz(format)?))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Box::new(crate::alsa::Alsa::otworz(format)?))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = format;
-        Err("dzwiek: brak wyjścia nośnika na tym hoście (ALSA na płycie: plan); użyj --do plik.wav".into())
+        Err("dzwiek: brak wyjścia nośnika na tym hoście; użyj --do plik.wav".into())
     }
 }
 

@@ -397,6 +397,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "karmazyn_dzwiek"
+version = "0.1.0"
+dependencies = [
+ "karmazyn_substrate",
+ "libc",
+]
+
+[[package]]
 name = "karmazyn_kafd"
 version = "0.1.0"
 dependencies = [
@@ -431,6 +439,7 @@ version = "0.3.3"
 dependencies = [
  "getrandom",
  "karmazyn_cynober",
+ "karmazyn_dzwiek",
  "karmazyn_kafd",
  "karmazyn_lisp",
  "karmazyn_lua",

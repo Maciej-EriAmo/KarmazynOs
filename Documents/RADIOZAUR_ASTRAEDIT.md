@@ -1,6 +1,6 @@
 # Radiozaur i AstraEdit w KarmazynOs — plan
 
-**Stan:** 2026-12-21 · gałąź `feat/dzwiek-atomy` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
+**Stan:** 2026-12-21 · D1 połączone (#142), D2 na gałęzi `feat/dzwiek-alsa` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
 
 Dwa programy przechodzą do KarmazynOs jako ministrowie:
 
@@ -71,7 +71,8 @@ cargo run --release -- wav ton.wav
 Epoka płyty trwa 2000 ms (`KARMAZYN_TICK_MS`), a karta dźwiękowa potrzebuje ramki co 20 ms. Dlatego:
 
 - **Wyjście** (wątek nośnika w Rust) bierze ramki z bąbla strumienia we własnym tempie. Tempo wyznacza urządzenie (`zapisz` blokuje).
-- **Epoka** jest jednostką prawa: tick Store chłodzi zagrane ramki. Odtwarzacz w shellu nie robi własnych ticków, tylko korzysta z epok PID 1. Okno kolejki trzeba więc liczyć od długości epoki, żeby zagrane ramki nie zalegały (do ustalenia przy wpięciu, §4 krok D3).
+- **Epoka** jest jednostką prawa: tick Store chłodzi zagrane ramki. Odtwarzacz w shellu nie robi własnych ticków (`ramek_na_epoke: 0`), tylko korzysta z epok PID 1, żeby nie przyspieszać stygnięcia reszty świata. Przy epoce 2000 ms zagrana ramka żyje jednak ok. 42 epok, czyli ok. 84 s. Dla krótkiego tonu to ok. 260 KB, dla radia ok. 15 MB w Store. Do rozstrzygnięcia w D3 (§6 pkt 4).
+- **Trwałość.** Świat KAFD zapisuje każdy atom Store (`world_from_snapshot`), więc ramki dźwięku trafiają przy autosync do dziennika świata (`.kafs`, szyfrowany), ok. 176 KB na sekundę dźwięku. Dźwięk jest ulotny i nie powinien iść na dysk. Do rozstrzygnięcia przed radiem (§6 pkt 5).
 - **Servitor `radio`** (bąbel kodu w Lua) robi krok w epoce: pilnuje połączenia, metadanych ICY i stanu. Nie przenosi próbek, bo Lua jest na to za wolna.
 
 ---
@@ -114,7 +115,9 @@ Jądro `linux-virt` 6.18 ma moduły `snd`, `snd-timer`, `snd-pcm`, `snd-hda-core
 
 - Wyjście nośnika: surowe ioctl na `/dev/snd/pcmC0D0p` (`SNDRV_PCM_IOCTL_HW_PARAMS`, `PREPARE`, `WRITEI_FRAMES`), bez libasound. Ok. 200 linii w `wyjscie.rs` pod `cfg(target_os = "linux")`.
 - Moduły dokłada `scripts/extract_virt_kernel.py` (kolejność zależności), a `build_linux_shell.ps1` pakuje je do initramfs.
-- **Bramka `qemu_audio.ps1`:** QEMU z `-audiodev wav,id=a,path=out\audio.wav -device virtio-sound-pci,audiodev=a` (albo `intel-hda` + `hda-duplex`). Płyta gra sinus 440 Hz, a skrypt sprawdza nagrany plik: długość i dominującą częstotliwość (FFT albo liczenie przejść przez zero). Bramka negatywna: zły format / brak urządzenia = czytelny błąd, PID 1 żyje.
+- **Bramka `boot/linux/qemu_audio.ps1` ✅:** QEMU z `-audiodev wav,path=out\karmazyn-audio.wav -device virtio-sound-pci`. Płyta gra `dzwiek sinus 440 1500`, a skrypt sprawdza nagranie: dźwięk ≥ 1,2 s, 440 ± 10 Hz z przejść przez zero (pierwszy przebieg: 1,50 s, 439,9 Hz). Zły argument daje usage. Przebieg negatywny bez karty: `dzwiek: brak urządzenia`, PID 1 odpowiada. Wynik `QEMU_AUDIO_OK`.
+- Na płycie są moduły `snd`, `snd-timer`, `snd-pcm`, `virtio_snd`. HDA (`snd-hda-intel` i 5 zależności) dojdzie z prawdziwym sprzętem.
+- `HW_PARAMS`: dostęp przeplatany, S16_LE, kanały i częstotliwość dokładnie, okres 10–40 ms, bufor do 0,5 s. Resztę wybiera jądro.
 
 ---
 
@@ -141,8 +144,8 @@ F5 w AstraEdit na płycie = `run` / `tool` na bąblu kodu (Lua, Lisp) w tym samy
 | # | Krok | Zależy od | Bramka |
 |---|------|-----------|--------|
 | D1 | `karmazyn_dzwiek`: atomy, sinus, WAV, plik, `waveOut` hosta ✅ | — | `cargo test` (17), `dzwiek sinus` na hoście |
-| D2 | Wyjście ALSA (ioctl) + moduły `snd` w płycie | D1 | `qemu_audio.ps1` (sinus w nagranym WAV) |
-| D3 | Polecenie `dzwiek` w shellu + wątek wyjścia + epoki PID 1 | D2 | `qemu_audio.ps1` z `dzwiek sinus` z konsoli |
+| D2 | Wyjście ALSA (ioctl) + moduły `snd` w płycie + polecenie `dzwiek sinus` (blokuje konsolę, do 10 s) ✅ | D1 | `qemu_audio.ps1` → `QEMU_AUDIO_OK` |
+| D3 | Wątek wyjścia (konsola nie czeka), życie zagranych ramek przy epokach PID 1, dźwięk poza zapisem świata | D2, §6 pkt 4–5 | `qemu_audio.ps1` + `qemu_disk.ps1` (świat bez ramek PCM) |
 | D4 | `karmazyn_mp3`: Layer III (MPEG-1/2/2.5, CBR/VBR), bez `unsafe` | — | wektory zgodności ISO 11172-4 (błąd RMS), fuzz krótkich i uciętych ramek |
 | R1 | `karmazyn_radio`: HTTP/1.1 + ICY, stacje jako atomy | D3, D4, DNS (T1) | serwer testowy na hoście (`python -m http.server` z plikiem MP3 i nagłówkami ICY) → `qemu_audio.ps1 -Radio` |
 | R2 | Radio-Browser, ulubione, skóra Lua `radio`, servitor `radio` | R1 | jak R1 + wyszukiwanie z atrapą API |
@@ -159,3 +162,5 @@ Każdy krok to osobna gałąź z PR. Przed wpięciem czegokolwiek w płytę obow
 1. Repozytoria `Radiozaur` i `Astraedit` (Python) zostają jako osobne produkty na hosta czy są archiwizowane, gdy wersje w KarmazynOs dogonią funkcje?
 2. TLS do strumieni HTTPS: własna implementacja czy wyjątek od zasady własnych crate'ów (R3)?
 3. Czy listę stacji domyślnych trzymać w ziarnie (`lua_bin/`, wchłaniane raz) czy w Karmin_DB (wspólna dla wielu płyt)?
+4. Jak długo żyje zagrana ramka przy epoce 2000 ms? Możliwości: (a) zagrana ramka dostaje niskie T przez `atom_set_t` i znika w najbliższej epoce, bez `cofnij` na płycie; (b) ramka 20 ms tylko na wyjściu, a atomem jest większy kawałek (np. 1 s), wtedy Store ma ok. 84 atomy; (c) osobne tempo stygnięcia dla bąbla (nowe prawo w substracie, czyli decyzja z rzędu `max_age`, N1).
+5. Jak wyłączyć dźwięk z zapisu świata? Możliwości: (a) świat nie zapisuje bąbli bez korzenia ani atomów nieosiągalnych; (b) znacznik „ulotny” na bąblu w prawie Store; (c) KAFD pomija etykietę `dzwiek:*` (najprostsze, ale minister zna wtedy innego ministra).

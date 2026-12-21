@@ -17,8 +17,10 @@
 //! - [`strumien`]: ramki jako atomy (prawo T×reach),
 //! - [`zrodlo`]: skąd biorą się próbki (sinus, WAV; dalej MP3),
 //! - [`wyjscie`]: dokąd idą próbki (pamięć, plik WAV, urządzenie nośnika),
+//! - [`alsa`]: urządzenie nośnika na płycie (ioctl ALSA, bez libasound),
 //! - [`odtwarzacz`]: pętla źródło → atomy → wyjście w epokach Store.
 
+pub mod alsa;
 pub mod format;
 pub mod odtwarzacz;
 pub mod strumien;

@@ -43,6 +43,7 @@ cd C:\Users\drwis\KarmazynOs
 .\boot\linux\qemu_net.ps1                # sieć + db do żywego cynober_server.py (kafs=true); net / down / up
 .\boot\linux\qemu_net.ps1 -Dhcp          # jądro wprost, KARMAZYN_NET=dhcp, odnowienie (KARMAZYN_DHCP_T1=6), @wait
 .\boot\linux\qemu_security.ps1           # tryb zwykły / ścisły / nieznany = ścisły, te same osłabienia
+.\boot\linux\qemu_audio.ps1              # virtio-sound → WAV: dzwiek sinus 440 Hz z płyty; bez karty czytelny błąd
 .\boot\linux\qemu_agent.ps1              # agent pytaj/czytaj ↔ Karmin_DB ↔ listener Karmin_Ae (mock LLM); -Forger = podróbka odrzucona
 .\native\stage2_verify.ps1               # bramka shella (bąble po @etykiecie)
 python native\karmazyn_kafd\cross\cross_check.py      # KAFD/KAFX/świat/WorldLog vs DBase
@@ -53,7 +54,17 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 **Testy Pythona:** `python -m unittest discover -s testy` — 98/100; 2 błędy w `test_phi_composition` (`prawo jest w native/karmazyn_substrate`) są starsze niż ta sesja. DBase: `python -m pytest tests` — 551 przechodzi, czerwony tylko `test_nested_tick_is_noop` (stary); `tests/__init__.py` daje świeży `CYNOBER_DATA_HOME` (suite nie pisze już do `%LOCALAPPDATA%\Cynober`).
 
-**CI (`.github/workflows/gate.yml`, `actions/checkout` i `setup-python` v7 — Node 24):** `cargo test` dla slab, substrate, lisp, kafd (`--features substrate`), cynober, shell, kcc + build kentry (z katalogu `boot/kentry`). Bez QEMU, bez `cross_check.py` i `live_check.py` (potrzebują DBase).
+**CI (`.github/workflows/gate.yml`, `actions/checkout` i `setup-python` v7 — Node 24):** `cargo test` dla slab, substrate, lisp, kafd (`--features substrate`), cynober, shell, kcc, dzwiek + build kentry (z katalogu `boot/kentry`). Bez QEMU, bez `cross_check.py` i `live_check.py` (potrzebują DBase).
+
+---
+
+## Sesja 2026-12-21 — Radiozaur i AstraEdit
+
+Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).
+
+- **#142** `native/karmazyn_dzwiek`: ramka PCM = atom w bąblu-korzeniu `dzwiek:<nazwa>`, sinus, WAV, `waveOut` hosta, narzędzie `dzwiek`.
+- **D2** (gałąź `feat/dzwiek-alsa`): wyjście ALSA przez ioctl (bez libasound), moduły `snd`/`snd-timer`/`snd-pcm`/`virtio_snd` w płycie, polecenie shella `dzwiek` / `dzwiek sinus <Hz> <ms>`, bramka `qemu_audio.ps1` (`QEMU_AUDIO_OK`). Po zmianie zielone: `qemu_serial`, `qemu_disk`, `stage2_verify`.
+- Otwarte przed D3: życie zagranych ramek przy epoce 2000 ms i ramki PCM w zapisie świata (plan §6 pkt 4–5).
 
 ---
 
