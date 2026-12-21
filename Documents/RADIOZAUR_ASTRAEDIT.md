@@ -1,6 +1,6 @@
 # Radiozaur i AstraEdit w KarmazynOs — plan
 
-**Stan:** 2026-12-21 · D1 połączone (#142), D2 na gałęzi `feat/dzwiek-alsa` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
+**Stan:** 2026-12-21 · D1 (#142) i D2 (#143) połączone, D3 na gałęzi `feat/dzwiek-d3` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
 
 Dwa programy przechodzą do KarmazynOs jako ministrowie:
 
@@ -40,20 +40,21 @@ Test z [`KANON.md`](KANON.md): element systemu jest bąblem i atomami w Store, a
 | Element | W Store |
 |---------|---------|
 | strumień | bąbel-korzeń `dzwiek:<nazwa>` |
-| ramka PCM (20 ms) | atom `s = "ramka"`, `e = numer`, ładunek = próbki i16 LE, związany jako `f<numer>` |
+| kawałek PCM (1 s, decyzja D3) | atom `s = "ramka"`, `e = numer`, ładunek = próbki i16 LE, związany jako `f<numer>`; na urządzenie idzie w porcjach po 20 ms |
 | format | atom `format`, `e = "44100x2"` |
 | kursor odtwarzania i zapisu | atomy `glowica` i `ogon` (licznik w ładunku) |
 
 Prawo zamiast bufora pierścieniowego:
 
-- **reach = czy.** Ramka czekająca w kolejce jest związana, więc żyje, nawet zimna (retained TOMB). Odtworzenie odwiązuje ramkę.
-- **T = kiedy.** Odczyt przy odtwarzaniu grzeje atom. Zagrana ramka stygnie co epokę i znika (vacuum), gdy spadnie do TOMB. Pamięć odtwarzacza ogranicza prawo Store, nie stała w kodzie: przy domyślnych ustawieniach (epoka co 5 ramek) żyje naraz ok. 240 atomów, niezależnie od długości nagrania.
-- **`cofnij`** wiąże z powrotem zagrane ramki, które jeszcze nie wystygły. Zasięg cofania wynika z T (ok. 4 s przy epoce 100 ms), a nie z rozmiaru bufora.
-- **Koniec** = bąbel przestaje być korzeniem. Ramki stygną i znikają same.
+- **reach = czy.** Atom czekający w kolejce (najwyżej 2 s) jest związany, więc żyje, nawet zimny (retained TOMB). Odtworzenie go odwiązuje.
+- **T = kiedy.** Odczyt przy odtwarzaniu grzeje atom. Zagrany atom stygnie co epokę i znika (vacuum), gdy spadnie do TOMB, po ok. 42 epokach. Pamięć odtwarzacza ogranicza prawo Store, nie stała w kodzie: przy epoce co atom (narzędzie hosta) żyje naraz ok. 45 atomów, niezależnie od długości nagrania (test: 120 s dźwięku).
+- **`cofnij`** wiąże z powrotem zagrane atomy, które jeszcze nie wystygły. Zasięg cofania wynika z T, a nie z rozmiaru bufora.
+- **Nowe otwarcie** strumienia zaczyna od pustej kolejki: to, co czekało (np. przed restartem płyty), zostaje odpięte.
+- **Koniec** = bąbel przestaje być korzeniem. Atomy stygną i znikają same.
 
 Tokeny wartości atomów dźwięku są równe 0, bo haki `env_of` gości (Lua, Lisp) czytają tokeny jako swoje środowiska.
 
-Źródła: `Sinus`, `Wav` (RIFF PCM 16 bit); dalej MP3 i strumień HTTP. Wyjścia: `Pamiec`, `PlikWav`, `systemowe` (Windows hosta: winmm `waveOut`; płyta: plan, §3).
+Źródła: `Sinus`, `Wav` (RIFF PCM 16 bit); dalej MP3 i strumień HTTP. Wyjścia: `Pamiec`, `PlikWav`, `systemowe` (Windows hosta: winmm `waveOut`; płyta: ALSA, §3). `Odtwarzacz::graj_w_tle` gra w osobnym wątku i oddaje uchwyt `Gra` (stan, wynik, `zatrzymaj`); stop działa po bieżącej porcji 20 ms.
 
 Próba na hoście:
 
@@ -68,11 +69,12 @@ cargo run --release -- wav ton.wav
 
 ### 1.2 Czas rzeczywisty a epoki
 
-Epoka płyty trwa 2000 ms (`KARMAZYN_TICK_MS`), a karta dźwiękowa potrzebuje ramki co 20 ms. Dlatego:
+Epoka płyty trwa 2000 ms (`KARMAZYN_TICK_MS`), a karta dźwiękowa potrzebuje porcji co 20 ms. Dlatego:
 
-- **Wyjście** (wątek nośnika w Rust) bierze ramki z bąbla strumienia we własnym tempie. Tempo wyznacza urządzenie (`zapisz` blokuje).
-- **Epoka** jest jednostką prawa: tick Store chłodzi zagrane ramki. Odtwarzacz w shellu nie robi własnych ticków (`ramek_na_epoke: 0`), tylko korzysta z epok PID 1, żeby nie przyspieszać stygnięcia reszty świata. Przy epoce 2000 ms zagrana ramka żyje jednak ok. 42 epok, czyli ok. 84 s. Dla krótkiego tonu to ok. 260 KB, dla radia ok. 15 MB w Store. Do rozstrzygnięcia w D3 (§6 pkt 4).
-- **Trwałość.** Świat KAFD zapisuje każdy atom Store (`world_from_snapshot`), więc ramki dźwięku trafiają przy autosync do dziennika świata (`.kafs`, szyfrowany), ok. 176 KB na sekundę dźwięku. Dźwięk jest ulotny i nie powinien iść na dysk. Do rozstrzygnięcia przed radiem (§6 pkt 5).
+- **Wyjście** (wątek nośnika w Rust, `graj_w_tle`) bierze atomy z bąbla strumienia we własnym tempie. Tempo wyznacza urządzenie (`zapisz` blokuje). Konsola PID 1 nie czeka.
+- **Epoka** jest jednostką prawa: tick Store chłodzi zagrane atomy. Odtwarzacz w shellu nie robi własnych ticków (`atomow_na_epoke: 0`), tylko korzysta z epok PID 1, żeby nie przyspieszać stygnięcia reszty świata.
+- **Pamięć (decyzja D3: atom 1 s).** Przy epoce 2000 ms zagrany atom żyje ok. 42 epok, czyli ok. 84 s. Atomów jest więc ok. 84, a nie ok. 4200, ale bajtów tyle samo: ok. 84 s PCM, czyli ok. 15 MB w Store przy ciągłym radiu (płyta ma 256 MB w QEMU). Mniej bajtów dałoby dopiero krótsze życie zagranego atomu (§6 pkt 4a albo 4c).
+- **Trwałość (decyzja D3: świat bez nieosiągalnych).** Świat KAFD zapisuje tylko atomy osiągalne (`Store::export_snapshot_reachable`, ten sam rachunek reach co tick, z hakami gości). Zagrany atom jest odpięty, więc nie idzie na dysk. Na dysk może trafić tylko kolejka (≤ 2 s, związana), gdy autosync wypadnie w trakcie grania; nowe otwarcie strumienia ją odpina. Ta sama zasada dotyczy całego świata: atom bez wiązania w korzeniu nie przeżywa restartu (bramka `qemu_disk.ps1`: `wolny poza światem`).
 - **Servitor `radio`** (bąbel kodu w Lua) robi krok w epoce: pilnuje połączenia, metadanych ICY i stanu. Nie przenosi próbek, bo Lua jest na to za wolna.
 
 ---
@@ -145,7 +147,7 @@ F5 w AstraEdit na płycie = `run` / `tool` na bąblu kodu (Lua, Lisp) w tym samy
 |---|------|-----------|--------|
 | D1 | `karmazyn_dzwiek`: atomy, sinus, WAV, plik, `waveOut` hosta ✅ | — | `cargo test` (17), `dzwiek sinus` na hoście |
 | D2 | Wyjście ALSA (ioctl) + moduły `snd` w płycie + polecenie `dzwiek sinus` (blokuje konsolę, do 10 s) ✅ | D1 | `qemu_audio.ps1` → `QEMU_AUDIO_OK` |
-| D3 | Wątek wyjścia (konsola nie czeka), życie zagranych ramek przy epokach PID 1, dźwięk poza zapisem świata | D2, §6 pkt 4–5 | `qemu_audio.ps1` + `qemu_disk.ps1` (świat bez ramek PCM) |
+| D3 | Atom 1 s, wątek wyjścia (`dzwiek sinus` w tle, `dzwiek stop`), świat tylko z atomów osiągalnych ✅ | D2 | `qemu_audio.ps1` (dwa tony, stop), `qemu_disk.ps1` (wolny atom poza światem), `cross_check.py` |
 | D4 | `karmazyn_mp3`: Layer III (MPEG-1/2/2.5, CBR/VBR), bez `unsafe` | — | wektory zgodności ISO 11172-4 (błąd RMS), fuzz krótkich i uciętych ramek |
 | R1 | `karmazyn_radio`: HTTP/1.1 + ICY, stacje jako atomy | D3, D4, DNS (T1) | serwer testowy na hoście (`python -m http.server` z plikiem MP3 i nagłówkami ICY) → `qemu_audio.ps1 -Radio` |
 | R2 | Radio-Browser, ulubione, skóra Lua `radio`, servitor `radio` | R1 | jak R1 + wyszukiwanie z atrapą API |
@@ -162,5 +164,5 @@ Każdy krok to osobna gałąź z PR. Przed wpięciem czegokolwiek w płytę obow
 1. Repozytoria `Radiozaur` i `Astraedit` (Python) zostają jako osobne produkty na hosta czy są archiwizowane, gdy wersje w KarmazynOs dogonią funkcje?
 2. TLS do strumieni HTTPS: własna implementacja czy wyjątek od zasady własnych crate'ów (R3)?
 3. Czy listę stacji domyślnych trzymać w ziarnie (`lua_bin/`, wchłaniane raz) czy w Karmin_DB (wspólna dla wielu płyt)?
-4. Jak długo żyje zagrana ramka przy epoce 2000 ms? Możliwości: (a) zagrana ramka dostaje niskie T przez `atom_set_t` i znika w najbliższej epoce, bez `cofnij` na płycie; (b) ramka 20 ms tylko na wyjściu, a atomem jest większy kawałek (np. 1 s), wtedy Store ma ok. 84 atomy; (c) osobne tempo stygnięcia dla bąbla (nowe prawo w substracie, czyli decyzja z rzędu `max_age`, N1).
-5. Jak wyłączyć dźwięk z zapisu świata? Możliwości: (a) świat nie zapisuje bąbli bez korzenia ani atomów nieosiągalnych; (b) znacznik „ulotny” na bąblu w prawie Store; (c) KAFD pomija etykietę `dzwiek:*` (najprostsze, ale minister zna wtedy innego ministra).
+4. ~~Jak długo żyje zagrana ramka?~~ Decyzja 2026-12-21: (b) atom 1 s. Atomów ok. 84 zamiast ok. 4200; bajtów w Store wciąż ok. 84 s PCM (ok. 15 MB przy radiu). Gdyby to było za dużo: (a) niskie T zagranego atomu przez `atom_set_t` (znika w najbliższej epoce, bez `cofnij`) albo (c) osobne tempo stygnięcia (prawo substratu, rodzina `max_age`, N1).
+5. ~~Jak wyłączyć dźwięk z zapisu świata?~~ Decyzja 2026-12-21: (a) świat bez atomów nieosiągalnych (D3).

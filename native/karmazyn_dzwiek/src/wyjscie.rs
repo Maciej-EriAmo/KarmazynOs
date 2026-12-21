@@ -8,12 +8,17 @@
 
 use crate::format::{do_bajtow, Format};
 
-pub trait Wyjscie {
-    /// Przyjmuje ramkę. Urządzenie może blokować, aż zwolni się miejsce:
-    /// to wyznacza tempo odtwarzania.
+/// `Send`: odtwarzacz gra w osobnym wątku ([`crate::Odtwarzacz::graj_w_tle`]).
+pub trait Wyjscie: Send {
+    /// Przyjmuje porcję próbek. Urządzenie może blokować, aż zwolni się
+    /// miejsce: to wyznacza tempo odtwarzania.
     fn zapisz(&mut self, pcm: &[i16]) -> Result<(), String>;
     /// Czeka, aż wszystko wybrzmi, i zamyka wyjście.
     fn dokoncz(&mut self) -> Result<(), String>;
+    /// Stop: porzuca to, co czeka w urządzeniu, i zamyka wyjście.
+    fn przerwij(&mut self) -> Result<(), String> {
+        self.dokoncz()
+    }
 }
 
 /// Zbiera próbki w pamięci.
@@ -157,6 +162,10 @@ mod winmm {
         zamkniete: bool,
     }
 
+    // SAFETY: uchwyt waveOut i bufory w locie należą do jednego właściciela;
+    // winmm pozwala wołać waveOut* z dowolnego wątku.
+    unsafe impl Send for WaveOut {}
+
     impl WaveOut {
         pub fn otworz(f: Format) -> Result<Self, String> {
             let wf = WaveFormatEx {
@@ -242,6 +251,15 @@ mod winmm {
             self.zamkniete = true;
             unsafe { waveOutClose(self.h) };
             Ok(())
+        }
+
+        fn przerwij(&mut self) -> Result<(), String> {
+            if self.zamkniete {
+                return Ok(());
+            }
+            // urządzenie oddaje wszystkie bufory od razu
+            unsafe { waveOutReset(self.h) };
+            self.dokoncz()
         }
     }
 

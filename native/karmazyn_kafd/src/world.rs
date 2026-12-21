@@ -458,8 +458,10 @@ mod store {
     }
 
     /// Store → plik świata (KAFX przy szyfrowaniu). Zwraca liczbę dokumentów.
+    /// Świat trzyma tylko atomy osiągalne: nieosiągalny jest w drodze do
+    /// vacuum ([`Store::export_snapshot_reachable`]).
     pub fn save_store(store: &Store, path: &std::path::Path, crypt: &crate::Crypt) -> Result<usize> {
-        let (docs, extra) = world_from_snapshot(&store.export_snapshot());
+        let (docs, extra) = world_from_snapshot(&store.export_snapshot_reachable());
         let saved = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs_f64())
@@ -803,7 +805,8 @@ mod store {
             if self.full {
                 return self.compact(store);
             }
-            let snap = store.export_snapshot();
+            // tylko osiągalne: atom odpięty znika ze świata jak zebrany
+            let snap = store.export_snapshot_reachable();
             let (docs, extra) = world_from_snapshot(&snap);
             let keys = doc_keys(&snap);
             let native = match extra.get("native") {
@@ -876,7 +879,7 @@ mod store {
 
         /// Pełny zapis migawki (jak `save_store`, z T), potem pusty dziennik.
         pub fn compact(&mut self, store: &Store) -> Result<SaveReport> {
-            let snap = store.export_snapshot();
+            let snap = store.export_snapshot_reachable();
             let (docs, extra) = world_from_snapshot(&snap);
             let saved = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -941,10 +944,17 @@ mod tests {
         s.atom_set_guest(b, 3, Some(b"return 1".to_vec()));
         let root = s.bubble_new("fs", None);
         s.set_root(root);
+        // reach idzie w górę: katalog pod korzeniem też jest korzeniem (jak vfs)
         let child = s.bubble_new("bin", Some(root));
+        s.set_root(child);
         s.bind(child, "hej", b).unwrap();
         s.bind(root, "x", a).unwrap();
         let free = s.bubble_new("luzem", None);
+        // nieosiągalne nie idą do świata: atom bez wiązania i atom w bąblu,
+        // który nie jest korzeniem; bąbel zostaje
+        let orphan = s.atom_new("sierota", "", 90.0);
+        let side = s.atom_new("bok", "", 90.0);
+        s.bind(free, "bok", side).unwrap();
 
         let dir = std::env::temp_dir().join(format!("kafd_world_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -961,8 +971,10 @@ mod tests {
         assert_eq!(t.atom_value_token(b), Some(3));
         assert_eq!(t.lookup(child, "hej"), Some(b));
         assert_eq!(t.bubble_parent(child), Some(Some(root)));
-        assert!(t.is_root(root) && !t.is_root(free));
+        assert!(t.is_root(root) && t.is_root(child) && !t.is_root(free));
         assert_eq!(t.bubble_label(free).as_deref(), Some("luzem"));
+        assert!(!t.has_atom(orphan) && !t.has_atom(side));
+        assert_eq!(t.lookup(free, "bok"), None);
         // nowy atom nie koliduje z wczytanymi
         assert!(t.atom_new("nowy", "", 50.0) > b);
         assert!(load_store(&t, &path, &crate::Crypt::with_master(&[4u8; 32])).is_err());
@@ -1146,6 +1158,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Atom odpięty po zapisie (np. zagrana ramka dźwięku) znika ze świata
+    /// przy następnym zapisie dziennika, choć w Store jeszcze żyje.
+    #[cfg(feature = "substrate")]
+    #[test]
+    fn worldlog_unbound_atom_leaves_world() {
+        use karmazyn_substrate::Store;
+        let dir = tmpdir("unbound");
+        let path = dir.join("swiat.kafd");
+        let crypt = crate::Crypt::with_master(&[3u8; 32]);
+        let s = Store::new(true);
+        let r = s.bubble_new("dzwiek:t", None);
+        s.set_root(r);
+        let ramka = s.atom_new("ramka", "0", 50.0);
+        s.bind(r, "f0", ramka).unwrap();
+        let k = s.atom_new("glowica", "licznik", 50.0);
+        s.bind(r, "glowica", k).unwrap();
+        let mut log = WorldLog::new(&path, &crypt);
+        log.load(&s).unwrap();
+        log.save(&s).unwrap();
+        let t = Store::new(true);
+        WorldLog::new(&path, &crypt).load(&t).unwrap();
+        assert!(t.has_atom(ramka));
+
+        s.unbind(r, "f0");
+        let rep = log.save(&s).unwrap();
+        assert!(rep.frames >= 1);
+        assert!(s.has_atom(ramka), "Store nie traci atomu przez zapis");
+        let u = Store::new(true);
+        WorldLog::new(&path, &crypt).load(&u).unwrap();
+        assert!(!u.has_atom(ramka));
+        assert!(u.has_atom(k));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Świat z obcymi id (zapis Pythona) dostaje pełny zapis przy pierwszej
     /// zmianie, żeby dziennik nie zdublował dokumentów.
     #[cfg(feature = "substrate")]
@@ -1163,11 +1209,16 @@ mod tests {
         let s = Store::new(true);
         let mut log = WorldLog::new(&path, &crypt);
         assert_eq!(log.load(&s).unwrap().unwrap().atoms, 1);
+        // świat trzyma osiągalne: dokument Pythona wiążemy w korzeniu
+        let r0 = s.bubble_new("py", None);
+        s.set_root(r0);
+        s.bind(r0, "x", s.atom_ids()[0]).unwrap();
         let r = log.save(&s).unwrap();
         assert!(r.compacted);
         let w = World::read(&path, Some("swiat"), Some(&[3u8; 32])).unwrap();
-        assert_eq!(w.docs.len(), 1);
-        assert!(w.docs[0].id.starts_with('a'));
+        let atoms: Vec<_> = w.docs.iter().filter(|d| d.id.starts_with('a')).collect();
+        assert_eq!(atoms.len(), 1);
+        assert!(w.docs.iter().all(|d| !d.id.starts_with("cell_")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1258,6 +1309,9 @@ mod tests {
         let loaded = log.load(&s);
         std::env::remove_var("KARMAZYN_KAFD_LEGACY_XOR");
         assert_eq!(loaded.unwrap().unwrap().atoms, 1);
+        let r0 = s.bubble_new("stary", None);
+        s.set_root(r0);
+        s.bind(r0, "x", s.atom_ids()[0]).unwrap();
         assert!(log.save(&s).unwrap().compacted);
         assert!(crate::cipher::is_kafx(&std::fs::read(&path).unwrap()));
         assert_eq!(WorldLog::new(&path, &crypt).load(&Store::new(true)).unwrap().unwrap().atoms, 1);

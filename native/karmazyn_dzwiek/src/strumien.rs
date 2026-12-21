@@ -42,9 +42,10 @@ fn nazwa_ramki(n: u64) -> String {
 }
 
 impl Strumien {
-    /// Otwiera strumień `nazwa`. Istniejący bąbel o tej etykiecie jest
-    /// używany ponownie i znów staje się korzeniem, a jego kolejka jest
-    /// czyszczona, gdy format się nie zgadza.
+    /// Otwiera strumień `nazwa` od pustej kolejki. Istniejący bąbel o tej
+    /// etykiecie jest używany ponownie i znów staje się korzeniem; to, co
+    /// w nim czekało (np. kolejka sprzed restartu płyty, zapisana w świecie),
+    /// zostaje odpięte i dalej rządzi tym prawo Store.
     pub fn otworz(store: &Store, nazwa: &str, format: Format) -> Result<Self, String> {
         if nazwa.is_empty() || nazwa.chars().any(|c| c.is_whitespace()) {
             return Err(format!("dzwiek: zła nazwa strumienia {nazwa:?}"));
@@ -58,15 +59,13 @@ impl Strumien {
         store.set_root(bid);
         let s = Self { store: store.clone(), bid, format, slad: VecDeque::new() };
         let zgodny = s.zapisany_format() == Some(format);
+        s.wyczysc_kolejke(zgodny);
         if !zgodny {
-            s.wyczysc_kolejke();
             let fa = store.atom_new("format", &format.opis(), T_INIT);
             store.bind(bid, "format", fa).map_err(|e| e.to_string())?;
         }
-        if s.licznik("glowica").is_none() || !zgodny {
-            s.ustaw_licznik("glowica", 0)?;
-            s.ustaw_licznik("ogon", 0)?;
-        }
+        s.ustaw_licznik("glowica", 0)?;
+        s.ustaw_licznik("ogon", 0)?;
         Ok(s)
     }
 
@@ -107,9 +106,11 @@ impl Strumien {
         self.store.bind(self.bid, nazwa, aid).map_err(|e| e.to_string())
     }
 
-    fn wyczysc_kolejke(&self) {
+    /// Odpina ramki (i atom formatu, chyba że `zostaw_format`).
+    fn wyczysc_kolejke(&self, zostaw_format: bool) {
         for (n, _) in self.bindings() {
-            if n.starts_with('f') || n == "format" {
+            let ramka = n.len() > 1 && n.starts_with('f') && n[1..].bytes().all(|b| b.is_ascii_digit());
+            if ramka || (n == "format" && !zostaw_format) {
                 self.store.unbind(self.bid, &n);
             }
         }
@@ -186,7 +187,7 @@ impl Strumien {
     /// Kończy strumień: bąbel przestaje być korzeniem, wiązania ramek znikają.
     /// Atomy stygną i znikają w kolejnych epokach.
     pub fn zamknij(self) {
-        self.wyczysc_kolejke();
+        self.wyczysc_kolejke(false);
         self.store.unset_root(self.bid);
     }
 }
@@ -255,12 +256,16 @@ mod tests {
         let store = Store::new(true);
         let a = Strumien::otworz(&store, "radio", fmt()).unwrap();
         a.dopisz(&[1]).unwrap();
+        let stara = a.dopisz(&[2]).unwrap();
+        // nowe otwarcie (np. po restarcie płyty) zaczyna od pustej kolejki
         let b = Strumien::otworz(&store, "radio", fmt()).unwrap();
         assert_eq!(a.bubble(), b.bubble());
-        assert_eq!(b.w_kolejce(), 1);
-        // inny format czyści kolejkę
+        assert_eq!(b.w_kolejce(), 0);
+        assert!(!store.reachable().contains(&stara));
+        b.dopisz(&[3]).unwrap();
         let c = Strumien::otworz(&store, "radio", Format::CD).unwrap();
         assert_eq!(c.w_kolejce(), 0);
+        assert_eq!(c.zapisany_format(), Some(Format::CD));
     }
 
     #[test]

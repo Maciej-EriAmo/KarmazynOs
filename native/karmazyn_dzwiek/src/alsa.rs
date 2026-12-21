@@ -3,7 +3,8 @@
 //! Jądro Linuksa jest tu tylko nośnikiem sterownika (`virtio_snd`,
 //! `snd-hda-intel`). Kolejność: `open` → `HW_PARAMS` (dostęp przeplatany,
 //! S16_LE, kanały i częstotliwość dokładnie, okres i bufor w zakresie) →
-//! `PREPARE` → `WRITEI_FRAMES` (blokuje, gdy bufor pełny) → `DRAIN`.
+//! `PREPARE` → `WRITEI_FRAMES` (blokuje, gdy bufor pełny) → `DRAIN`
+//! (koniec) albo `DROP` (stop: bez dogrywania).
 //! Niedobór (`EPIPE`) = `PREPARE` i ponowny zapis.
 //!
 //! Układ struktur jest z `include/uapi/sound/asound.h` dla x86_64; testy
@@ -76,6 +77,7 @@ const IOC_WRITE: u32 = 1;
 const IOC_RW: u32 = 3;
 pub(crate) const IOCTL_HW_PARAMS: u32 = ioc(IOC_RW, 0x11, std::mem::size_of::<HwParams>());
 pub(crate) const IOCTL_PREPARE: u32 = ioc(0, 0x40, 0);
+pub(crate) const IOCTL_DROP: u32 = ioc(0, 0x43, 0);
 pub(crate) const IOCTL_DRAIN: u32 = ioc(0, 0x44, 0);
 pub(crate) const IOCTL_WRITEI_FRAMES: u32 = ioc(IOC_WRITE, 0x50, std::mem::size_of::<XferI>());
 
@@ -243,6 +245,15 @@ mod dev {
                 Err(e) => Err(format!("dzwiek: DRAIN: {e}")),
             }
         }
+
+        fn przerwij(&mut self) -> Result<(), String> {
+            if self.zamkniete {
+                return Ok(());
+            }
+            self.zamkniete = true;
+            ioctl(self.plik.as_raw_fd(), IOCTL_DROP, std::ptr::null_mut())
+                .map_err(|e| format!("dzwiek: DROP: {e}"))
+        }
     }
 }
 
@@ -256,6 +267,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<XferI>(), 24);
         assert_eq!(IOCTL_HW_PARAMS, 0xC260_4111);
         assert_eq!(IOCTL_PREPARE, 0x4140);
+        assert_eq!(IOCTL_DROP, 0x4143);
         assert_eq!(IOCTL_DRAIN, 0x4144);
         assert_eq!(IOCTL_WRITEI_FRAMES, 0x4018_4150);
     }

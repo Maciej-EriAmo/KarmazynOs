@@ -63,8 +63,8 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).
 
 - **#142** `native/karmazyn_dzwiek`: ramka PCM = atom w bąblu-korzeniu `dzwiek:<nazwa>`, sinus, WAV, `waveOut` hosta, narzędzie `dzwiek`.
-- **D2** (gałąź `feat/dzwiek-alsa`): wyjście ALSA przez ioctl (bez libasound), moduły `snd`/`snd-timer`/`snd-pcm`/`virtio_snd` w płycie, polecenie shella `dzwiek` / `dzwiek sinus <Hz> <ms>`, bramka `qemu_audio.ps1` (`QEMU_AUDIO_OK`). Po zmianie zielone: `qemu_serial`, `qemu_disk`, `stage2_verify`.
-- Otwarte przed D3: życie zagranych ramek przy epoce 2000 ms i ramki PCM w zapisie świata (plan §6 pkt 4–5).
+- **#143** D2: wyjście ALSA przez ioctl (bez libasound), moduły `snd`/`snd-timer`/`snd-pcm`/`virtio_snd` w płycie, polecenie shella `dzwiek`, bramka `qemu_audio.ps1`.
+- **D3** (gałąź `feat/dzwiek-d3`), decyzje użytkownika: atom dźwięku = 1 s (na urządzenie porcje 20 ms) i **świat bez nieosiągalnych**: `Store::reachable` / `export_snapshot_reachable` w substracie, KAFD (`save_store`, `WorldLog::save`, `compact`) zapisuje tylko atomy osiągalne. Atom bez wiązania w korzeniu nie przeżywa już restartu (bramka `qemu_disk`: `wolny poza światem`; atom `trwaly` związany w `@trwale`). `dzwiek sinus` gra w tle (`Odtwarzacz::graj_w_tle`), `dzwiek stop`, `dzwiek` = stan. Zielone: `qemu_audio` (440 Hz 1,50 s i 880 Hz ucięte stopem), `qemu_disk`, `qemu_serial`, `stage2_verify`, `cross_check.py` (przykład `kafd_cross.rs`: katalog `bin` jako korzeń, jak `vfs`).
 
 ---
 

@@ -1,7 +1,7 @@
 //! Minister dźwięku KarmazynOS: odtwarzanie na atomach Store.
 //!
-//! Strumień dźwięku to bąbel-korzeń w Store, a każda ramka PCM (domyślnie
-//! 20 ms) to atom z próbkami w ładunku. Nie ma osobnego bufora pierścieniowego:
+//! Strumień dźwięku to bąbel-korzeń w Store, a każdy kawałek PCM (domyślnie
+//! 1 s, na urządzenie w porcjach po 20 ms) to atom z próbkami w ładunku. Nie ma osobnego bufora pierścieniowego:
 //!
 //! - **reach = czy.** Ramka czekająca na odtworzenie jest związana w bąblu
 //!   strumienia, więc żyje. Po odtworzeniu wiązanie znika.

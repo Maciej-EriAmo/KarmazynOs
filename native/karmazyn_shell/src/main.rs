@@ -93,6 +93,8 @@ struct App {
     /// Dziennik pisze do świata. Wyłączony w batchu na hoście: bramka
     /// stage2 liczy bąble i id atomów od zera.
     journal: std::cell::Cell<bool>,
+    /// Dźwięk grany w tle (`dzwiek sinus`); wątek tylko przenosi próbki.
+    dzwiek: RefCell<Option<karmazyn_dzwiek::odtwarzacz::Gra>>,
 }
 
 fn main() {
@@ -138,6 +140,7 @@ fn main() {
         autosync: autosync_on,
         synced: std::cell::Cell::new(0),
         journal: std::cell::Cell::new(false),
+        dzwiek: RefCell::new(None),
     };
     let disk_line = open_disk(&mut app);
     // Ziarno wchodzi do świata tylko na płycie (PID 1). Na hoście shell
@@ -720,12 +723,13 @@ fn install_net_host(app: &App) {
     }
 }
 
-/// Najdłuższy ton z konsoli: odtwarzanie blokuje dziś pętlę poleceń PID 1.
-const DZWIEK_MAX_MS: u64 = 10_000;
+/// Najdłuższy ton z konsoli (10 min). Gra w tle, konsola nie czeka.
+const DZWIEK_MAX_MS: u64 = 600_000;
 
-/// `dzwiek` (urządzenie) · `dzwiek sinus <Hz> <ms>` (ton na wyjściu nośnika).
-/// Ramki są atomami w bąblu `dzwiek:sinus` tego samego Store; stygną
-/// w epokach PID 1, odtwarzacz sam nie tyka.
+/// `dzwiek` (urządzenie i stan) · `dzwiek sinus <Hz> <ms>` (ton w tle) ·
+/// `dzwiek stop`. Atomy dźwięku (1 s) są w bąblu `dzwiek:sinus` Store PID 1;
+/// stygną w epokach PID 1, odtwarzacz sam nie tyka. Zagrany atom jest
+/// nieosiągalny, więc nie idzie do świata na dysku.
 fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
     use karmazyn_dzwiek::odtwarzacz::{Odtwarzacz, Ustawienia};
     use karmazyn_dzwiek::{wyjscie, zrodlo::Sinus, Format};
@@ -735,6 +739,15 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
         let _ = disk::mount_dev();
         let _ = disk::load_modules();
     }
+    let opis_stanu = |g: &karmazyn_dzwiek::odtwarzacz::Gra| {
+        let s = g.stan();
+        let ile = format!("{} ms, atomów {}, w kolejce {}, ciepłych {}", s.zagrane_ms, s.zagrane_atomy, s.w_kolejce, s.cieple);
+        match g.wynik() {
+            None => format!("gra: {ile}"),
+            Some(Ok(())) => format!("koniec: {ile}"),
+            Some(Err(e)) => format!("błąd: {}", e.trim_start_matches("dzwiek: ")),
+        }
+    };
     let res = match parts.get(1).copied() {
         None => {
             #[cfg(target_os = "linux")]
@@ -743,25 +756,36 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
                 .ok_or_else(|| "brak urządzenia odtwarzania w /dev/snd".to_string());
             #[cfg(not(target_os = "linux"))]
             let r: Result<String, String> = Ok("wyjście hosta".into());
-            r
+            r.map(|u| match app.dzwiek.borrow().as_ref() {
+                Some(g) => format!("{u}; {}", opis_stanu(g)),
+                None => format!("{u}; cisza"),
+            })
         }
+        Some("stop") => match app.dzwiek.borrow_mut().take() {
+            Some(g) => g.zatrzymaj().map(|s| format!("zatrzymano po {} ms", s.zagrane_ms)),
+            None => Ok("cisza".into()),
+        },
         Some("sinus") => {
             let hz = parts.get(2).and_then(|s| s.parse::<f64>().ok());
             let ms = parts.get(3).and_then(|s| s.parse::<u64>().ok());
             match (hz, ms) {
                 (Some(hz), Some(ms)) if ms > 0 && ms <= DZWIEK_MAX_MS => (|| {
+                    // poprzedni dźwięk oddaje urządzenie, zanim otworzy je nowy
+                    if let Some(g) = app.dzwiek.borrow_mut().take() {
+                        let _ = g.zatrzymaj();
+                    }
                     let f = Format::CD;
                     let src = Sinus::new(f, hz, ms)?;
                     let out = wyjscie::systemowe(f)?;
-                    let ust = Ustawienia { ramek_na_epoke: 0, ..Ustawienia::default() };
+                    let ust = Ustawienia { atomow_na_epoke: 0, ..Ustawienia::default() };
                     let o = Odtwarzacz::new(&app.store, "sinus", Box::new(src), out, ust)?;
-                    let st = o.graj()?;
-                    Ok(format!("{} ramek ({} ms, {})", st.zagrane_ramki, st.zagrane_ms, f.opis()))
+                    *app.dzwiek.borrow_mut() = Some(o.graj_w_tle());
+                    Ok(format!("gra sinus {hz} Hz, {ms} ms ({})", f.opis()))
                 })(),
                 _ => Err(format!("usage: dzwiek sinus <Hz> <ms>  (1..{DZWIEK_MAX_MS} ms)")),
             }
         }
-        _ => Err("usage: dzwiek | dzwiek sinus <Hz> <ms>".into()),
+        _ => Err("usage: dzwiek | dzwiek sinus <Hz> <ms> | dzwiek stop".into()),
     };
     match res {
         Ok(l) => {
@@ -2231,9 +2255,11 @@ fn print_help() {
                                 epoce, gdy src jest HOT/WARM. chunk zwraca true = pracował
                                 (grzeje), nic = bezczynny (stygnie, zasypia), false = koniec;
                                 błąd nie grzeje. karmazyn.code.wake(etykieta) budzi
-  dzwiek                        urządzenie odtwarzania (/dev/snd/pcmC*D*p)
-  dzwiek sinus <Hz> <ms>        ton na wyjściu nośnika; ramki PCM = atomy w bąblu dzwiek:sinus,
-                                stygną w epokach (do 10000 ms, konsola czeka do końca)
+  dzwiek                        urządzenie odtwarzania (/dev/snd/pcmC*D*p) i stan dźwięku
+  dzwiek sinus <Hz> <ms>        ton w tle na wyjściu nośnika (do 600000 ms); atom = 1 s PCM
+                                w bąblu dzwiek:sinus; zagrany stygnie w epokach, nie idzie
+                                do świata na dysku
+  dzwiek stop                   przerywa dźwięk
   epoki                         same co KARMAZYN_TICK_MS (PID 1 domyślnie 2000 ms, 0 = tylko
                                 tick); tick / settle dokładają epoki ręcznie
   kcc <etykieta> [--safe] [--c] własny kompilator K0 → C99 (minister kcc): źródło z bąbla

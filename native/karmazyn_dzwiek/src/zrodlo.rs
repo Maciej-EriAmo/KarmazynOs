@@ -5,7 +5,8 @@
 
 use crate::format::Format;
 
-pub trait Zrodlo {
+/// `Send`: odtwarzacz gra w osobnym wątku ([`crate::Odtwarzacz::graj_w_tle`]).
+pub trait Zrodlo: Send {
     fn format(&self) -> Format;
     /// Do `max` próbek (wszystkie kanały, wielokrotność liczby kanałów).
     /// `None` = koniec źródła.

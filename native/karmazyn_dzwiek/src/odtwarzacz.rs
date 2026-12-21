@@ -1,12 +1,17 @@
 //! Pętla odtwarzania: źródło → atomy strumienia → wyjście.
 //!
-//! Jeden [`Odtwarzacz::krok`] dopełnia kolejkę do okna, gra jedną ramkę
-//! i co `ramek_na_epoke` ramek robi tick Store (0 = epoki daje ktoś inny,
-//! np. zegar PID 1 na płycie: odtwarzacz nie przyspiesza wtedy świata). Tick to epoka: zagrane ramki
-//! stygną, a te w TOMB i bez wiązania znikają. Kolejka nie ma własnego
-//! limitu pamięci poza oknem: resztą rządzi prawo Store.
+//! Atom dźwięku trwa `ms_atomu` (domyślnie 1 s). Na wyjście idzie w kawałkach
+//! po `ms_wyjscia` (20 ms), więc stop działa od razu, a urządzenie dostaje
+//! równe porcje. Jeden [`Odtwarzacz::krok`] dopełnia kolejkę do okna i gra
+//! jeden atom. Co `atomow_na_epoke` atomów robi tick Store (0 = epoki daje
+//! ktoś inny, np. zegar PID 1 na płycie; odtwarzacz nie przyspiesza wtedy
+//! świata). Resztą pamięci rządzi prawo Store.
 //!
 //! Odtwarzacz nie rysuje. Skóra (konsola, Lua, grafika) czyta [`Stan`].
+//! [`Odtwarzacz::graj_w_tle`] gra w osobnym wątku i oddaje [`Gra`].
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use karmazyn_substrate::Store;
 
@@ -16,29 +21,31 @@ use crate::zrodlo::Zrodlo;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Ustawienia {
-    /// Długość ramki (= atomu) w ms.
-    pub ms_ramki: u32,
-    /// Ile ramek najwyżej czeka w kolejce.
+    /// Długość atomu dźwięku w ms.
+    pub ms_atomu: u32,
+    /// Porcja zapisu na urządzenie w ms.
+    pub ms_wyjscia: u32,
+    /// Ile atomów najwyżej czeka w kolejce.
     pub okno: u64,
-    /// Co ile zagranych ramek tick Store (epoka). 0 = odtwarzacz nie tyka,
+    /// Co ile zagranych atomów tick Store (epoka). 0 = odtwarzacz nie tyka,
     /// epoki przychodzą z zewnątrz (PID 1).
-    pub ramek_na_epoke: u32,
+    pub atomow_na_epoke: u32,
 }
 
 impl Default for Ustawienia {
     fn default() -> Self {
-        // 20 ms ramki, 0,5 s kolejki, epoka co 100 ms
-        Self { ms_ramki: 20, okno: 25, ramek_na_epoke: 5 }
+        // atom 1 s, porcja 20 ms, 2 s kolejki, epoka co atom
+        Self { ms_atomu: 1000, ms_wyjscia: 20, okno: 2, atomow_na_epoke: 1 }
     }
 }
 
 /// Co widać z zewnątrz (dla skóry).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stan {
-    pub zagrane_ramki: u64,
+    pub zagrane_atomy: u64,
     pub zagrane_ms: u64,
     pub w_kolejce: u64,
-    /// Zagrane ramki, które jeszcze żyją w Store (zasięg `cofnij`).
+    /// Zagrane atomy, które jeszcze żyją w Store (zasięg `cofnij`).
     pub cieple: usize,
     pub epoki: u64,
     pub koniec_zrodla: bool,
@@ -51,6 +58,7 @@ pub struct Odtwarzacz {
     wyjscie: Box<dyn Wyjscie>,
     ust: Ustawienia,
     stan: Stan,
+    stop: Arc<AtomicBool>,
 }
 
 impl Odtwarzacz {
@@ -61,11 +69,19 @@ impl Odtwarzacz {
         wyjscie: Box<dyn Wyjscie>,
         ust: Ustawienia,
     ) -> Result<Self, String> {
-        if ust.ms_ramki == 0 || ust.okno == 0 {
-            return Err("dzwiek: długość ramki i okno muszą być dodatnie".into());
+        if ust.ms_atomu == 0 || ust.ms_wyjscia == 0 || ust.okno == 0 {
+            return Err("dzwiek: długość atomu, porcja i okno muszą być dodatnie".into());
         }
         let strumien = Strumien::otworz(store, nazwa, zrodlo.format())?;
-        Ok(Self { store: store.clone(), strumien, zrodlo, wyjscie, ust, stan: Stan::default() })
+        Ok(Self {
+            store: store.clone(),
+            strumien,
+            zrodlo,
+            wyjscie,
+            ust,
+            stan: Stan::default(),
+            stop: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     pub fn stan(&self) -> Stan {
@@ -76,43 +92,60 @@ impl Odtwarzacz {
     }
 
     fn dopelnij(&mut self) -> Result<(), String> {
-        let n = self.strumien.format().probki_w_ramce(self.ust.ms_ramki);
+        let n = self.strumien.format().probki_w_ramce(self.ust.ms_atomu);
         while !self.stan.koniec_zrodla && self.strumien.w_kolejce() < self.ust.okno {
-            match self.zrodlo.czytaj(n) {
-                Some(pcm) if !pcm.is_empty() => {
-                    self.strumien.dopisz(&pcm)?;
+            // źródło może oddawać mniej niż atom naraz: zbieramy do pełnego
+            let mut atom = Vec::with_capacity(n);
+            while atom.len() < n {
+                match self.zrodlo.czytaj(n - atom.len()) {
+                    Some(pcm) => atom.extend_from_slice(&pcm),
+                    None => {
+                        self.stan.koniec_zrodla = true;
+                        break;
+                    }
                 }
-                Some(_) => {}
-                None => self.stan.koniec_zrodla = true,
+            }
+            if !atom.is_empty() {
+                self.strumien.dopisz(&atom)?;
             }
         }
         Ok(())
     }
 
-    /// Gra jedną ramkę. `Ok(false)` = źródło skończone i kolejka pusta.
+    /// Gra jeden atom. `Ok(false)` = źródło skończone i kolejka pusta albo stop.
     pub fn krok(&mut self) -> Result<bool, String> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         self.dopelnij()?;
         let Some(pcm) = self.strumien.nastepna() else {
             return Ok(false);
         };
-        self.wyjscie.zapisz(&pcm)?;
-        self.stan.zagrane_ramki += 1;
-        self.stan.zagrane_ms += self.strumien.format().ms(pcm.len());
-        let co = self.ust.ramek_na_epoke as u64;
-        if co > 0 && self.stan.zagrane_ramki.is_multiple_of(co) {
+        let f = self.strumien.format();
+        let porcja = f.probki_w_ramce(self.ust.ms_wyjscia);
+        for kawalek in pcm.chunks(porcja) {
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(false);
+            }
+            self.wyjscie.zapisz(kawalek)?;
+            self.stan.zagrane_ms += f.ms(kawalek.len());
+        }
+        self.stan.zagrane_atomy += 1;
+        let co = self.ust.atomow_na_epoke as u64;
+        if co > 0 && self.stan.zagrane_atomy.is_multiple_of(co) {
             self.store.tick();
             self.stan.epoki += 1;
         }
         Ok(true)
     }
 
-    /// Cofa odtwarzanie o `ms`, o ile zagrane ramki jeszcze żyją.
-    /// Zwraca, o ile ms faktycznie cofnięto.
+    /// Cofa odtwarzanie o `ms` (w pełnych atomach), o ile zagrane atomy
+    /// jeszcze żyją. Zwraca, o ile ms faktycznie cofnięto.
     pub fn cofnij_ms(&mut self, ms: u64) -> Result<u64, String> {
-        let ramki = ms.div_ceil(self.ust.ms_ramki as u64);
-        let n = self.strumien.cofnij(ramki)?;
-        self.stan.zagrane_ramki = self.stan.zagrane_ramki.saturating_sub(n);
-        let wstecz = n * self.ust.ms_ramki as u64;
+        let atomy = ms.div_ceil(self.ust.ms_atomu as u64);
+        let n = self.strumien.cofnij(atomy)?;
+        self.stan.zagrane_atomy = self.stan.zagrane_atomy.saturating_sub(n);
+        let wstecz = n * self.ust.ms_atomu as u64;
         self.stan.zagrane_ms = self.stan.zagrane_ms.saturating_sub(wstecz);
         Ok(wstecz)
     }
@@ -123,12 +156,102 @@ impl Odtwarzacz {
         self.zakoncz()
     }
 
-    /// Zamyka wyjście i strumień (bąbel przestaje być korzeniem).
+    /// Zamyka wyjście i strumień (bąbel przestaje być korzeniem). Po stopie
+    /// wyjście jest przerywane, a nie dogrywane.
     pub fn zakoncz(mut self) -> Result<Stan, String> {
-        self.wyjscie.dokoncz()?;
+        if self.stop.load(Ordering::Relaxed) {
+            self.wyjscie.przerwij()?;
+        } else {
+            self.wyjscie.dokoncz()?;
+        }
         let stan = self.stan();
         self.strumien.zamknij();
         Ok(stan)
+    }
+
+    /// Gra w osobnym wątku. Store jest wspólny (ten sam król), wątek tylko
+    /// przenosi próbki do urządzenia.
+    pub fn graj_w_tle(self) -> Gra {
+        let stop = self.stop.clone();
+        let wspolny = Arc::new(Mutex::new(StanGry { stan: self.stan(), wynik: None }));
+        let w = wspolny.clone();
+        let watek = std::thread::spawn(move || {
+            let mut o = self;
+            let blad = loop {
+                match o.krok() {
+                    Ok(true) => {
+                        if let Ok(mut g) = w.lock() {
+                            g.stan = o.stan();
+                        }
+                    }
+                    Ok(false) => break None,
+                    Err(e) => break Some(e),
+                }
+            };
+            let wynik = match (o.zakoncz(), blad) {
+                (_, Some(e)) => Err(e),
+                (Ok(s), None) => Ok(s),
+                (Err(e), None) => Err(e),
+            };
+            if let Ok(mut g) = w.lock() {
+                if let Ok(s) = &wynik {
+                    g.stan = *s;
+                }
+                g.wynik = Some(wynik.map(|_| ()));
+            }
+        });
+        Gra { stop, wspolny, watek: Some(watek) }
+    }
+}
+
+struct StanGry {
+    stan: Stan,
+    /// `None` = jeszcze gra.
+    wynik: Option<Result<(), String>>,
+}
+
+/// Uchwyt odtwarzania w tle.
+pub struct Gra {
+    stop: Arc<AtomicBool>,
+    wspolny: Arc<Mutex<StanGry>>,
+    watek: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Gra {
+    pub fn stan(&self) -> Stan {
+        self.wspolny.lock().map(|g| g.stan).unwrap_or_default()
+    }
+
+    /// `None` = gra; `Some(Ok)` = skończyło; `Some(Err)` = błąd.
+    pub fn wynik(&self) -> Option<Result<(), String>> {
+        self.wspolny.lock().ok().and_then(|g| g.wynik.clone())
+    }
+
+    pub fn gra(&self) -> bool {
+        self.wynik().is_none()
+    }
+
+    /// Czeka do końca (bez stopu).
+    pub fn czekaj(mut self) -> Result<Stan, String> {
+        if let Some(w) = self.watek.take() {
+            let _ = w.join();
+        }
+        self.wynik().unwrap_or(Ok(())).map(|_| self.stan())
+    }
+
+    /// Stop: najpóźniej po bieżącej porcji (20 ms) i przerwaniu urządzenia.
+    pub fn zatrzymaj(self) -> Result<Stan, String> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.czekaj()
+    }
+}
+
+impl Drop for Gra {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(w) = self.watek.take() {
+            let _ = w.join();
+        }
     }
 }
 
@@ -138,7 +261,6 @@ mod tests {
     use crate::format::Format;
     use crate::wyjscie::Pamiec;
     use crate::zrodlo::{Sinus, Wav};
-    use std::sync::{Arc, Mutex};
 
     /// Pamięć współdzielona, żeby test widział próbki po `graj`.
     struct Wspolna(Arc<Mutex<Vec<i16>>>);
@@ -152,31 +274,35 @@ mod tests {
         }
     }
 
+    fn wav(f: Format, p: &[i16]) -> Box<Wav> {
+        Box::new(Wav::z_bajtow(&crate::wyjscie::wav_bajty(f, p)).unwrap())
+    }
+
     #[test]
     fn gra_wszystko_po_kolei() {
         let f = Format::new(8000, 1).unwrap();
-        let p: Vec<i16> = (0..8000).map(|i| (i % 1000) as i16).collect();
-        let wav = Wav::z_bajtow(&crate::wyjscie::wav_bajty(f, &p)).unwrap();
+        let p: Vec<i16> = (0..20_000).map(|i| (i % 1000) as i16).collect();
         let out = Arc::new(Mutex::new(Vec::new()));
         let store = Store::new(true);
-        let o = Odtwarzacz::new(&store, "t", Box::new(wav), Box::new(Wspolna(out.clone())), Ustawienia::default())
+        let o = Odtwarzacz::new(&store, "t", wav(f, &p), Box::new(Wspolna(out.clone())), Ustawienia::default())
             .unwrap();
         let stan = o.graj().unwrap();
         assert_eq!(*out.lock().unwrap(), p);
-        assert_eq!(stan.zagrane_ramki, 50);
-        assert_eq!(stan.zagrane_ms, 1000);
-        assert_eq!(stan.epoki, 10);
+        // 2,5 s = dwa pełne atomy i pół
+        assert_eq!(stan.zagrane_atomy, 3);
+        assert_eq!(stan.zagrane_ms, 2500);
+        assert_eq!(stan.epoki, 3);
     }
 
     #[test]
     fn pamiec_atomow_jest_ograniczona_prawem_store() {
-        // 10 s dźwięku = 500 ramek; w Store nigdy nie żyje ich tyle naraz
+        // 120 s dźwięku = 120 atomów; w Store nigdy nie żyje ich tyle naraz
         let f = Format::new(8000, 1).unwrap();
         let store = Store::new(true);
         let mut o = Odtwarzacz::new(
             &store,
             "t",
-            Box::new(Sinus::new(f, 440.0, 10_000).unwrap()),
+            Box::new(Sinus::new(f, 440.0, 120_000).unwrap()),
             Box::new(Pamiec::default()),
             Ustawienia::default(),
         )
@@ -185,46 +311,114 @@ mod tests {
         while o.krok().unwrap() {
             max_atomow = max_atomow.max(store.atom_count());
         }
-        assert_eq!(o.stan().zagrane_ramki, 500);
-        assert!(max_atomow < 300, "żyło naraz {max_atomow} atomów");
-        assert!(store.stats().reaped > 100);
+        assert_eq!(o.stan().zagrane_atomy, 120);
+        assert!(max_atomow < 60, "żyło naraz {max_atomow} atomów");
+        assert!(store.stats().reaped > 50);
     }
 
     #[test]
     fn epoki_z_zewnatrz_nie_tykaja_store() {
         let f = Format::new(8000, 1).unwrap();
         let store = Store::new(true);
-        let ust = Ustawienia { ramek_na_epoke: 0, ..Ustawienia::default() };
+        let ust = Ustawienia { atomow_na_epoke: 0, ..Ustawienia::default() };
         let o = Odtwarzacz::new(
             &store,
             "t",
-            Box::new(Sinus::new(f, 440.0, 1000).unwrap()),
+            Box::new(Sinus::new(f, 440.0, 3000).unwrap()),
             Box::new(Pamiec::default()),
             ust,
         )
         .unwrap();
         let stan = o.graj().unwrap();
-        assert_eq!(stan.zagrane_ramki, 50);
+        assert_eq!(stan.zagrane_atomy, 3);
         assert_eq!(stan.epoki, 0);
         assert_eq!(store.ticks(), 0);
     }
 
     #[test]
-    fn cofnij_powtarza_cieple_ramki() {
+    fn cofnij_powtarza_cieple_atomy() {
         let f = Format::new(1000, 1).unwrap();
-        let p: Vec<i16> = (0..1000).collect();
-        let wav = Wav::z_bajtow(&crate::wyjscie::wav_bajty(f, &p)).unwrap();
+        let p: Vec<i16> = (0..10_000).map(|i| i as i16).collect();
         let out = Arc::new(Mutex::new(Vec::new()));
         let store = Store::new(true);
         let mut o =
-            Odtwarzacz::new(&store, "t", Box::new(wav), Box::new(Wspolna(out.clone())), Ustawienia::default()).unwrap();
-        for _ in 0..10 {
+            Odtwarzacz::new(&store, "t", wav(f, &p), Box::new(Wspolna(out.clone())), Ustawienia::default()).unwrap();
+        for _ in 0..5 {
             o.krok().unwrap();
         }
-        assert_eq!(o.cofnij_ms(40).unwrap(), 40);
+        assert_eq!(o.cofnij_ms(1500).unwrap(), 2000);
         o.krok().unwrap();
         let got = out.lock().unwrap().clone();
-        // ramki 20 próbek: po 10 ramkach cofnięcie o 2 powtarza ramkę 8
-        assert_eq!(&got[200..220], &p[160..180]);
+        // atomy po 1000 próbek: po 5 atomach cofnięcie o 2 powtarza atom 3
+        assert_eq!(&got[5000..6000], &p[3000..4000]);
+    }
+
+    #[test]
+    fn w_tle_gra_do_konca_i_zatrzymuje_sie() {
+        let f = Format::new(8000, 1).unwrap();
+        let store = Store::new(true);
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let g = Odtwarzacz::new(
+            &store,
+            "a",
+            Box::new(Sinus::new(f, 440.0, 2000).unwrap()),
+            Box::new(Wspolna(out.clone())),
+            Ustawienia::default(),
+        )
+        .unwrap()
+        .graj_w_tle();
+        let s = g.czekaj().unwrap();
+        assert_eq!(s.zagrane_ms, 2000);
+        assert_eq!(out.lock().unwrap().len(), 16_000);
+
+        // stop przed końcem: wyjście, które czeka 5 ms na porcję
+        struct Wolna;
+        impl Wyjscie for Wolna {
+            fn zapisz(&mut self, _: &[i16]) -> Result<(), String> {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(())
+            }
+            fn dokoncz(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let g = Odtwarzacz::new(
+            &store,
+            "b",
+            Box::new(Sinus::new(f, 440.0, 60_000).unwrap()),
+            Box::new(Wolna),
+            Ustawienia::default(),
+        )
+        .unwrap()
+        .graj_w_tle();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(g.gra());
+        let s = g.zatrzymaj().unwrap();
+        assert!(s.zagrane_ms < 60_000);
+    }
+
+    #[test]
+    fn blad_wyjscia_konczy_gre_z_bledem() {
+        struct Zepsuta;
+        impl Wyjscie for Zepsuta {
+            fn zapisz(&mut self, _: &[i16]) -> Result<(), String> {
+                Err("urządzenie odpadło".into())
+            }
+            fn dokoncz(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let f = Format::new(8000, 1).unwrap();
+        let store = Store::new(true);
+        let g = Odtwarzacz::new(
+            &store,
+            "z",
+            Box::new(Sinus::new(f, 440.0, 1000).unwrap()),
+            Box::new(Zepsuta),
+            Ustawienia::default(),
+        )
+        .unwrap()
+        .graj_w_tle();
+        assert_eq!(g.czekaj().unwrap_err(), "urządzenie odpadło");
     }
 }
