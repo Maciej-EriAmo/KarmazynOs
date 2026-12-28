@@ -98,8 +98,6 @@ struct App {
     journal: std::cell::Cell<bool>,
     /// Dźwięk grany w tle (`dzwiek sinus`); wątek tylko przenosi próbki.
     dzwiek: RefCell<Option<karmazyn_dzwiek::odtwarzacz::Gra>>,
-    /// Radio grane przez `dzwiek` (stacja, opis, tytuł ICY).
-    radio: RefCell<Option<radio::Sesja>>,
 }
 
 fn main() {
@@ -146,7 +144,6 @@ fn main() {
         synced: std::cell::Cell::new(0),
         journal: std::cell::Cell::new(false),
         dzwiek: RefCell::new(None),
-        radio: RefCell::new(None),
     };
     let disk_line = open_disk(&mut app);
     // Ziarno wchodzi do świata tylko na płycie (PID 1). Na hoście shell
@@ -771,7 +768,6 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
         }
         Some("stop") => {
             // zatrzymuje też radio (ten sam odtwarzacz)
-            app.radio.borrow_mut().take();
             let gra = app.dzwiek.borrow_mut().take();
             match gra {
                 Some(g) => g.zatrzymaj().map(|s| format!("zatrzymano po {} ms", s.zagrane_ms)),
@@ -784,7 +780,6 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
             match (hz, ms) {
                 (Some(hz), Some(ms)) if ms > 0 && ms <= DZWIEK_MAX_MS => (|| {
                     // poprzedni dźwięk (także radio) oddaje urządzenie, zanim otworzy je nowy
-                    app.radio.borrow_mut().take();
                     if let Some(g) = app.dzwiek.borrow_mut().take() {
                         let _ = g.zatrzymaj();
                     }
@@ -2326,6 +2321,8 @@ fn print_help() {
   radio graj <nr|nazwa|url>     strumień MP3 (HTTP/ICY) gra w tle; radio stop · radio stan (tytuł ICY)
   radio szukaj <tekst>          katalog Radio-Browser (MP3 po http): wyniki w1… — radio graj w1,
                                 radio dodaj <nazwa> w1; radio wyniki; radio katalog [host[:port]|-]
+  radio glosnosc [0-100|+N|-N]  głośność (atom w radio:ustawienia; grające radio czyta go co 20 ms); m3u/pls
+                                rozwija radio graj samo
   net dns [nazwa]               serwery DNS i pamięć / adres IPv4 nazwy (własny resolver PID 1)
   net dns serwer <adres[:port]> serwer w świecie (atom resolver w net); `-` usuwa;
                                 bez niego KARMAZYN_DNS, potem dns= z dzierżawy DHCP

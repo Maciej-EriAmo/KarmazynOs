@@ -2,7 +2,9 @@
 //! długości `n` i `16·n` bajtów tekstu, np. `StreamTitle='Artysta - Utwór';`.
 //!
 //! [`Icy`] wycina metadane ze strumienia i oddaje sam dźwięk. Tytuł trafia
-//! do wspólnej komórki ([`Tytul`]), którą czyta skóra. Tytuł to tekst od
+//! do wspólnej komórki ([`Tytul`]) i do haka wołającego
+//! ([`Tytul::przy_zmianie`]) — na płycie hak zapisuje atom w Store, więc
+//! prawdą o tytule jest świat, a komórka to tylko szew crate'u. Tytuł to tekst od
 //! obcego serwera: bez znaków sterujących (sekwencje ANSI w konsoli PID 1),
 //! najwyżej [`MAX_TYTUL`] znaków.
 
@@ -13,24 +15,55 @@ pub const MAX_TYTUL: usize = 200;
 /// Największy rozsądny `icy-metaint` (Icecast daje 16000, SHOUTcast 8192).
 pub const MAX_METAINT: usize = 256 * 1024;
 
-/// Bieżący tytuł strumienia i licznik zmian.
-#[derive(Debug, Default, Clone)]
-pub struct Tytul(Arc<Mutex<(Option<String>, u64)>>);
+type Hak = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Default)]
+struct StanTytulu {
+    teraz: Option<String>,
+    zmian: u64,
+    hak: Option<Hak>,
+}
+
+/// Bieżący tytuł strumienia, licznik zmian i hak wołającego.
+#[derive(Default, Clone)]
+pub struct Tytul(Arc<Mutex<StanTytulu>>);
 
 impl Tytul {
+    /// Hak wołany przy każdej zmianie tytułu (z wątku, który czyta strumień).
+    /// Jeśli tytuł już jest, hak dostaje go od razu.
+    pub fn przy_zmianie(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        let hak: Hak = Arc::new(f);
+        let teraz = {
+            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.hak = Some(hak.clone());
+            g.teraz.clone()
+        };
+        if let Some(t) = teraz {
+            hak(&t);
+        }
+    }
+
     pub fn teraz(&self) -> Option<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).teraz.clone()
     }
 
     pub fn zmian(&self) -> u64 {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).1
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).zmian
     }
 
     fn ustaw(&self, t: String) {
-        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if g.0.as_deref() != Some(t.as_str()) {
-            g.0 = Some(t);
-            g.1 += 1;
+        let hak = {
+            let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if g.teraz.as_deref() == Some(t.as_str()) {
+                return;
+            }
+            g.teraz = Some(t.clone());
+            g.zmian += 1;
+            g.hak.clone()
+        };
+        // hak poza zamkiem: może wejść w Store i wołać `teraz`
+        if let Some(h) = hak {
+            h(&t);
         }
     }
 }
@@ -158,6 +191,13 @@ mod tests {
         assert_eq!(out, dzwiek);
         assert_eq!(t.teraz().as_deref(), Some("x [31my"), "bez ESC");
         assert_eq!(t.zmian(), 3);
+        // hak dostaje bieżący tytuł od razu i każdą zmianę
+        let widziane = Arc::new(Mutex::new(Vec::new()));
+        let w = widziane.clone();
+        t.przy_zmianie(move |s| w.lock().unwrap().push(s.to_string()));
+        t.ustaw("Nowy".into());
+        t.ustaw("Nowy".into());
+        assert_eq!(*widziane.lock().unwrap(), vec!["x [31my".to_string(), "Nowy".to_string()]);
     }
 
     #[test]

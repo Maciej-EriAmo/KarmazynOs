@@ -7,6 +7,12 @@
 //! ktoś inny, np. zegar PID 1 na płycie; odtwarzacz nie przyspiesza wtedy
 //! świata). Resztą pamięci rządzi prawo Store.
 //!
+//! Głośność ([`Glosnosc`]) działa na wyjściu, porcja po porcji: zmiana
+//! słychać po najwyżej 20 ms, a atomy w Store zostają nietknięte (`cofnij`
+//! gra je w głośności z chwili powtórki). Odtwarzacz nie trzyma głośności
+//! sam: pyta o nią co porcję funkcję od wołającego ([`Glosnosc::z`]), np.
+//! odczyt atomu ustawień — prawdą jest Store, nie kopia w wątku.
+//!
 //! Odtwarzacz nie rysuje. Skóra (konsola, Lua, grafika) czyta [`Stan`].
 //! [`Odtwarzacz::graj_w_tle`] gra w osobnym wątku i oddaje [`Gra`].
 
@@ -51,6 +57,48 @@ pub struct Stan {
     pub koniec_zrodla: bool,
 }
 
+/// Głośność 0–100 czytana co porcję. Krzywa sześcienna (jak w mpv, którego
+/// używał Radiozaur): 50 = ok. −18 dB, 0 = cisza.
+#[derive(Clone)]
+pub struct Glosnosc(Arc<dyn Fn() -> u32 + Send + Sync>);
+
+impl Default for Glosnosc {
+    fn default() -> Self {
+        Self::stala(100)
+    }
+}
+
+impl Glosnosc {
+    /// Stała głośność (ton, testy).
+    pub fn stala(procent: u32) -> Self {
+        Self(Arc::new(move || procent))
+    }
+
+    /// Głośność z funkcji wołającego, np. odczyt atomu ustawień w Store.
+    pub fn z(f: impl Fn() -> u32 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub fn procent(&self) -> u32 {
+        (self.0)().min(100)
+    }
+
+    /// Mnożnik amplitudy w 1/65536 (bez liczb zmiennoprzecinkowych w pętli).
+    fn mnoznik(&self) -> i64 {
+        let p = self.procent() as i64;
+        p * p * p * 65_536 / 1_000_000
+    }
+
+    /// Skaluje porcję; przy 100 % zwraca ją bez kopii.
+    pub fn zastosuj<'a>(&self, pcm: &'a [i16]) -> std::borrow::Cow<'a, [i16]> {
+        let m = self.mnoznik();
+        if m >= 65_536 {
+            return std::borrow::Cow::Borrowed(pcm);
+        }
+        std::borrow::Cow::Owned(pcm.iter().map(|&x| ((x as i64 * m) >> 16) as i16).collect())
+    }
+}
+
 pub struct Odtwarzacz {
     store: Store,
     strumien: Strumien,
@@ -59,6 +107,8 @@ pub struct Odtwarzacz {
     ust: Ustawienia,
     stan: Stan,
     stop: Arc<AtomicBool>,
+    glosnosc: Glosnosc,
+    nazwa: String,
 }
 
 impl Odtwarzacz {
@@ -81,7 +131,14 @@ impl Odtwarzacz {
             ust,
             stan: Stan::default(),
             stop: Arc::new(AtomicBool::new(false)),
+            glosnosc: Glosnosc::default(),
+            nazwa: nazwa.to_string(),
         })
+    }
+
+    /// Skąd brać głośność (domyślnie stałe 100).
+    pub fn ustaw_glosnosc(&mut self, g: Glosnosc) {
+        self.glosnosc = g;
     }
 
     pub fn stan(&self) -> Stan {
@@ -127,7 +184,7 @@ impl Odtwarzacz {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            self.wyjscie.zapisz(kawalek)?;
+            self.wyjscie.zapisz(&self.glosnosc.zastosuj(kawalek))?;
             self.stan.zagrane_ms += f.ms(kawalek.len());
         }
         self.stan.zagrane_atomy += 1;
@@ -173,6 +230,8 @@ impl Odtwarzacz {
     /// przenosi próbki do urządzenia.
     pub fn graj_w_tle(self) -> Gra {
         let stop = self.stop.clone();
+        let glosnosc = self.glosnosc.clone();
+        let nazwa = self.nazwa.clone();
         let wspolny = Arc::new(Mutex::new(StanGry { stan: self.stan(), wynik: None }));
         let w = wspolny.clone();
         let watek = std::thread::spawn(move || {
@@ -200,7 +259,7 @@ impl Odtwarzacz {
                 g.wynik = Some(wynik.map(|_| ()));
             }
         });
-        Gra { stop, wspolny, watek: Some(watek) }
+        Gra { stop, wspolny, watek: Some(watek), glosnosc, nazwa }
     }
 }
 
@@ -215,9 +274,21 @@ pub struct Gra {
     stop: Arc<AtomicBool>,
     wspolny: Arc<Mutex<StanGry>>,
     watek: Option<std::thread::JoinHandle<()>>,
+    glosnosc: Glosnosc,
+    nazwa: String,
 }
 
 impl Gra {
+    /// Głośność, którą odtwarzacz słyszy teraz.
+    pub fn glosnosc(&self) -> u32 {
+        self.glosnosc.procent()
+    }
+
+    /// Nazwa strumienia (bąbel `dzwiek:<nazwa>`), np. `radio`, `sinus`.
+    pub fn strumien(&self) -> &str {
+        &self.nazwa
+    }
+
     pub fn stan(&self) -> Stan {
         self.wspolny.lock().map(|g| g.stan).unwrap_or_default()
     }
@@ -276,6 +347,35 @@ mod tests {
 
     fn wav(f: Format, p: &[i16]) -> Box<Wav> {
         Box::new(Wav::z_bajtow(&crate::wyjscie::wav_bajty(f, p)).unwrap())
+    }
+
+    #[test]
+    fn glosnosc_na_wyjsciu_atomy_bez_zmian() {
+        let p = [1000i16, -32768, 32767];
+        assert!(matches!(Glosnosc::default().zastosuj(&p), std::borrow::Cow::Borrowed(_)), "100 % bez kopii");
+        assert_eq!(Glosnosc::stala(50).zastosuj(&p).as_ref(), &[125, -4096, 4095], "krzywa sześcienna: 1/8");
+        assert_eq!(Glosnosc::stala(0).zastosuj(&p).as_ref(), &[0, 0, 0]);
+        assert_eq!(Glosnosc::stala(500).procent(), 100, "przycięte do 100");
+        // funkcja wołającego: zmiana źródła = zmiana głośności, bez kopii w odtwarzaczu
+        let zrodlo = Arc::new(std::sync::atomic::AtomicU32::new(100));
+        let z = zrodlo.clone();
+        let g = Glosnosc::z(move || z.load(Ordering::Relaxed));
+        zrodlo.store(50, Ordering::Relaxed);
+        assert_eq!(g.procent(), 50);
+
+        // odtwarzacz: wyjście ściszone, atom w Store ma pełne próbki
+        let f = Format::new(8000, 1).unwrap();
+        let wejscie = vec![8000i16; 8000];
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let store = Store::new(true);
+        let ust = Ustawienia { atomow_na_epoke: 0, ..Ustawienia::default() };
+        let mut o = Odtwarzacz::new(&store, "g", wav(f, &wejscie), Box::new(Wspolna(out.clone())), ust).unwrap();
+        o.ustaw_glosnosc(Glosnosc::stala(50));
+        while o.krok().unwrap() {}
+        assert!(out.lock().unwrap().iter().all(|&x| x == 1000));
+        let atom = store.atom_ids().into_iter().find(|a| store.atom_payload(*a).is_some_and(|p| p.len() == 16_000));
+        let payload = store.atom_payload(atom.expect("atom 1 s")).unwrap();
+        assert_eq!(i16::from_le_bytes([payload[0], payload[1]]), 8000);
     }
 
     #[test]

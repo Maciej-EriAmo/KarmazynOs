@@ -69,6 +69,10 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 **Katalog stacji** (gałąź `feat/radio-katalog`, na `feat/radio-r1`): `radio szukaj <tekst>` z Radio-Browser jak w Radiozaurze, wyniki `w1…` jako atomy w korzeniu `radio:wyniki`, `radio graj w<nr>`, `radio dodaj <nazwa> w<nr>`, `radio katalog <host[:port]|->`. Na hoście z prawdziwym katalogiem: 20 stacji. Bramka `qemu_audio.ps1 -Radio` (atrapa katalogu: 1 wynik, 2 pominięte, `radio graj w1` gra 440 Hz) → `QEMU_AUDIO_RADIO_OK`; `qemu_serial`, `qemu_disk` PASS; shell 60 testów, radio 14 + gniazdo.
 
+**Playlisty i głośność** (gałąź `feat/radio-r2`, na `feat/radio-katalog`): `radio graj` rozwija M3U/PLS, `radio glosnosc [0–100|+N|-N]` (atom `:glosnosc`, na żywo, krzywa sześcienna). Fuzz znalazł panikę (cięcie UTF-8 w parserze PLS) — naprawiona przed wpięciem. Bramka `qemu_audio.ps1 -Radio`: PLS (https pominięty, 404, strumień) gra „z playlisty”, szczyt po `glosnosc 50`→`+10` = 0,216 szczytu przy 100 (460/2134) → `QEMU_AUDIO_RADIO_OK`; `qemu_audio`, `qemu_serial` PASS; dzwiek 26, radio 18 + gniazdo, shell 60.
+
+**Przegląd zgodności z KANON („praca na bąblach”)** — na tej samej gałęzi: stan grania/tytuł ICY → atomy `grane`/`tytul` w `dzwiek:radio` (usunięte `App::radio`); głośność czytana z atomu przez odtwarzacz (`Glosnosc::z`, bez kopii w wątku); lustra katalogu → atom T w bąblu `lustra` (bez `static`); ustawienia → korzeń `radio:ustawienia`, stacje rozpoznawane po rodzaju atomu; odczyt z polecenia grzeje (`heat`), próbkowanie nośnika nie; odczyt pamięci DNS bez skutków ubocznych. Zostaje świadomie: TTL DNS (zegar protokołu obok T), `KARMAZYN_DNS` czytane z linii jądra jak `KARMAZYN_IP`, liczniki `Stan` odtwarzacza w wątku (D3), `dhcp::SESSION` (sprzed sesji). Zielone: `qemu_audio -Radio` (głośność przez atom: 460/2134), `qemu_audio`, `qemu_disk`, `qemu_net`, `qemu_serial`; shell 64.
+
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 
 Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).

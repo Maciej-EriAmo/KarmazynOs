@@ -2,6 +2,7 @@
 
 Płyta widzi ją pod 10.0.2.2:<port> (albo radio.test przez dns_atrapa.py).
   /stacja    302 → /strumien
+  /lista.pls PLS (bez typu treści): https (pominięty), /brak (404), /strumien
   /strumien  200, audio/mpeg, icy-metaint 8192, icy-name "Atrapa FM";
              plik MP3 w pętli, StreamTitle='Ton 440 Hz' co blok
   /json/stations/search?…codec=MP3…  katalog jak Radio-Browser: jedna
@@ -33,6 +34,13 @@ class Stacja(socketserver.StreamRequestHandler):
         czesci = linia.split()
         sciezka = czesci[1] if len(czesci) > 1 else ""
         w = self.wfile
+        if sciezka == "/lista.pls":
+            host = f"radio.test:{self.server.server_address[1]}"
+            tresc = (f"[playlist]\nNumberOfEntries=3\nFile1=https://tls.test/s\n"
+                     f"File2=http://{host}/brak\nFile3=http://{host}/strumien\nVersion=2\n").encode()
+            w.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(tresc))
+            w.write(tresc)
+            return
         if sciezka == "/stacja":
             w.write(b"HTTP/1.1 302 Found\r\nLocation: /strumien\r\nContent-Length: 0\r\n\r\n")
             return
