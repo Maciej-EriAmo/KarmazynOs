@@ -73,6 +73,8 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 **Przegląd zgodności z KANON („praca na bąblach”)** — na tej samej gałęzi: stan grania/tytuł ICY → atomy `grane`/`tytul` w `dzwiek:radio` (usunięte `App::radio`); głośność czytana z atomu przez odtwarzacz (`Glosnosc::z`, bez kopii w wątku); lustra katalogu → atom T w bąblu `lustra` (bez `static`); ustawienia → korzeń `radio:ustawienia`, stacje rozpoznawane po rodzaju atomu; odczyt z polecenia grzeje (`heat`), próbkowanie nośnika nie; odczyt pamięci DNS bez skutków ubocznych. Zostaje świadomie: TTL DNS (zegar protokołu obok T), `KARMAZYN_DNS` czytane z linii jądra jak `KARMAZYN_IP`, liczniki `Stan` odtwarzacza w wątku (D3), `dhcp::SESSION` (sprzed sesji). Zielone: `qemu_audio -Radio` (głośność przez atom: 460/2134), `qemu_audio`, `qemu_disk`, `qemu_net`, `qemu_serial`; shell 64.
 
+**Servitor `radio`** (gałąź `feat/radio-servitor`, na `feat/radio-r2`): zamiar = atom `graj` w `radio:ustawienia`, wznawianie po zerwaniu przez T (`karmazyn.radio.wznow()`, ziarno `lua_bin/radio.lua`), odstęp 0–60 s, do 10 prób, `radio wznow`. `App::dzwiek` jest `Rc`, bo prymityw podmienia uchwyt. Przy końcu urwanego strumienia virtio-snd daje `DRAIN: I/O error` (niedopełnienie) — powodem wznowienia jest koniec źródła, nie ten błąd. Zielone: `qemu_audio -Radio` (wznowione po ok. 5 s), `qemu_audio`, `qemu_disk`, `qemu_serial`, `qemu_net`, `qemu_net -Dhcp`; shell 65.
+
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 
 Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).
