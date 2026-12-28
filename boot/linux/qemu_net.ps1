@@ -10,6 +10,8 @@
 #   dns_atrapa.py na hoście) · net dns karmin.test · alias.karmin.test (CNAME)
 #   · karmin.test (z pamięci) · nie.ma.test (NXDOMAIN) · db connect karmin.test
 #   (TOFU pod nazwą) · net dns (wpisy pamięci) · net dns serwer -
+#   · radio dodaj rmf … · radio udostepnij rmf (do Karmin_DB, świat karmin_radio)
+#   · radio usun rmf · radio domyslne (lista z Karmin_DB) · radio dodaj rmf w1 · radio
 # Cynober-Secure-1.3: serwer podpisuje się kluczem węzła, płyta go przypina.
 # PSK i profil HSS nie są na linii jądra (plik: /data/cynober/client.json).
 # Ta bramka nie podkłada dysku, więc tunel zostaje ECDH.
@@ -87,7 +89,9 @@ $cmds = if ($Dhcp) { @("net", "net dhcp pokaż", "db connect 10.0.2.2 $dbPort", 
     "net up", "net status", "db connect 10.0.2.2 $dbPort", "db close",
     "net dns", "net dns serwer 10.0.2.2:$dnsPort", "net dns karmin.test", "net dns alias.karmin.test",
     "net dns karmin.test", "net dns nie.ma.test", "db connect karmin.test $dbPort", "net dns",
-    "net dns serwer -", "net dns") }
+    "net dns serwer -", "net dns",
+    "radio dodaj rmf http://195.150.20.242:8000/rmf_fm", "radio udostepnij rmf", "radio usun rmf", "radio",
+    "radio domyslne", "radio dodaj rmf w1", "radio") }
 $text = ""
 $client = $null
 try {
@@ -176,6 +180,10 @@ $checks = if ($Dhcp) { [ordered]@{
     'dns NXDOMAIN'      = $text -match 'net dns: nie\.ma\.test: nie ma takiej nazwy'
     'db po nazwie'      = $text -match "db: karmin\.test:$dbPort ecdh hsl=true [0-9a-f]{32} k1:[0-9a-f-]{24} \((tofu|znany)\)"
     'pamięć dns w T'    = $text -match '(?m)^\s+karmin\.test → 10\.0\.2\.2 \(\d+ s, (HOT|WARM|COLD)\)'
+    'radio udostepnij'  = $text -match 'radio: rmf → Karmin_DB karmin_radio/radio_rmf'
+    'radio usun'        = $text -match 'radio: usunięto rmf' -and $text -match 'radio: brak stacji'
+    'radio domyslne'    = $text -match 'w1\. rmf  http://195\.150\.20\.242:8000/rmf_fm' -and $text -match 'radio: 1 stacji domyślnych z Karmin_DB karmin_radio'
+    'stacja z Karmin_DB' = $text -match '(?m)^\s+1\. rmf  http://195\.150\.20\.242:8000/rmf_fm'
     'dns serwer -'      = $text -match 'net dns serwer: usunięty; teraz 10\.0\.2\.3:53 \(KARMAZYN_DNS\)'
 } }
 $checks.GetEnumerator() | Where-Object { -not $_.Value } | ForEach-Object { Write-Host "BRAK: $($_.Key)" }
