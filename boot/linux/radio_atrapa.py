@@ -3,6 +3,8 @@
 Płyta widzi ją pod 10.0.2.2:<port> (albo radio.test przez dns_atrapa.py).
   /stacja    302 → /strumien
   /lista.pls PLS (bez typu treści): https (pominięty), /brak (404), /strumien
+  /zrywa     pierwsze połączenie: strumień urwany po 3 blokach ICY (ok. 3 s),
+             kolejne jak /strumien (servitor radio ma wznowić)
   /strumien  200, audio/mpeg, icy-metaint 8192, icy-name "Atrapa FM";
              plik MP3 w pętli, StreamTitle='Ton 440 Hz' co blok
   /json/stations/search?…codec=MP3…  katalog jak Radio-Browser: jedna
@@ -26,6 +28,7 @@ def blok_metadanych():
 
 class Stacja(socketserver.StreamRequestHandler):
     dane = b""
+    zerwane = False
 
     def handle(self):
         linia = self.rfile.readline(2048).decode("latin-1")
@@ -59,6 +62,12 @@ class Stacja(socketserver.StreamRequestHandler):
             w.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(tresc))
             w.write(tresc)
             return
+        limit = None
+        if sciezka == "/zrywa":
+            if not Stacja.zerwane:
+                Stacja.zerwane = True
+                limit = 3
+            sciezka = "/strumien"
         if sciezka != "/strumien":
             w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
             return
@@ -67,8 +76,10 @@ class Stacja(socketserver.StreamRequestHandler):
             b"icy-br: 64\r\nicy-metaint: %d\r\nConnection: close\r\n\r\n" % METAINT
         )
         poz = 0
+        blokow = 0
         try:
-            while True:
+            while limit is None or blokow < limit:
+                blokow += 1
                 kawalek = b""
                 while len(kawalek) < METAINT:
                     k = self.dane[poz : poz + METAINT - len(kawalek)]

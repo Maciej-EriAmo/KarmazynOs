@@ -97,7 +97,8 @@ struct App {
     /// stage2 liczy bąble i id atomów od zera.
     journal: std::cell::Cell<bool>,
     /// Dźwięk grany w tle (`dzwiek sinus`); wątek tylko przenosi próbki.
-    dzwiek: RefCell<Option<karmazyn_dzwiek::odtwarzacz::Gra>>,
+    /// `Rc`: prymityw `karmazyn.radio.wznow()` servitora `radio` podmienia uchwyt.
+    dzwiek: std::rc::Rc<RefCell<Option<karmazyn_dzwiek::odtwarzacz::Gra>>>,
 }
 
 fn main() {
@@ -143,7 +144,7 @@ fn main() {
         autosync: autosync_on,
         synced: std::cell::Cell::new(0),
         journal: std::cell::Cell::new(false),
-        dzwiek: RefCell::new(None),
+        dzwiek: std::rc::Rc::new(RefCell::new(None)),
     };
     let disk_line = open_disk(&mut app);
     // Ziarno wchodzi do świata tylko na płycie (PID 1). Na hoście shell
@@ -152,6 +153,7 @@ fn main() {
     if is_pid1() {
         install_net_host(&app);
     }
+    install_radio_host(&app);
     let net_line = if is_pid1() { open_net(&app) } else { None };
     let args: Vec<String> = env::args().skip(1).collect();
 
@@ -468,6 +470,10 @@ fn run_epochs(app: &App, n: u32, echo: bool) {
         if dhcp::due() {
             servitor::wake_if_asleep(&app.store, DHCP_SERVITOR);
         }
+        // zerwany strumień radia z tej sesji, zamiar każe grać: też przez T
+        if radio::do_wznowienia(&app.store, &app.dzwiek, dhcp::now_secs()) {
+            servitor::wake_if_asleep(&app.store, radio::SERVITOR);
+        }
         for (name, note) in servitor::step(&app.store, &app.lua) {
             if echo {
                 println!("servitor {name}: {note}");
@@ -728,6 +734,16 @@ fn install_net_host(app: &App) {
     }
 }
 
+/// `karmazyn.radio.wznow()` dla servitora `radio`: `nil` = nic do zrobienia,
+/// napis = radio gra znowu, błąd Lua = próba nieudana (termin w zamiarze).
+fn install_radio_host(app: &App) {
+    let store = app.store.clone();
+    let dzwiek = app.dzwiek.clone();
+    if let Err(e) = app.lua.host_fn("radio", "wznow", move || radio::wznow(&store, &dzwiek)) {
+        eprintln!("karmazyn.radio.wznow: {e}");
+    }
+}
+
 /// Najdłuższy ton z konsoli (10 min). Gra w tle, konsola nie czeka.
 const DZWIEK_MAX_MS: u64 = 600_000;
 
@@ -767,7 +783,8 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
             })
         }
         Some("stop") => {
-            // zatrzymuje też radio (ten sam odtwarzacz)
+            // zatrzymuje też radio (ten sam odtwarzacz) i jego zamiar
+            radio::porzuc(&app.store);
             let gra = app.dzwiek.borrow_mut().take();
             match gra {
                 Some(g) => g.zatrzymaj().map(|s| format!("zatrzymano po {} ms", s.zagrane_ms)),
@@ -780,6 +797,7 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
             match (hz, ms) {
                 (Some(hz), Some(ms)) if ms > 0 && ms <= DZWIEK_MAX_MS => (|| {
                     // poprzedni dźwięk (także radio) oddaje urządzenie, zanim otworzy je nowy
+                    radio::porzuc(&app.store);
                     if let Some(g) = app.dzwiek.borrow_mut().take() {
                         let _ = g.zatrzymaj();
                     }
@@ -2321,6 +2339,7 @@ fn print_help() {
   radio graj <nr|nazwa|url>     strumień MP3 (HTTP/ICY) gra w tle; radio stop · radio stan (tytuł ICY)
   radio szukaj <tekst>          katalog Radio-Browser (MP3 po http): wyniki w1… — radio graj w1,
                                 radio dodaj <nazwa> w1; radio wyniki; radio katalog [host[:port]|-]
+  radio wznow                   gra ostatni zamiar (atom graj); po zerwaniu wznawia servitor radio
   radio glosnosc [0-100|+N|-N]  głośność (atom w radio:ustawienia; grające radio czyta go co 20 ms); m3u/pls
                                 rozwija radio graj samo
   net dns [nazwa]               serwery DNS i pamięć / adres IPv4 nazwy (własny resolver PID 1)

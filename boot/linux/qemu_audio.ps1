@@ -19,7 +19,9 @@
 # wynik, 2 pominięte) · radio dodaj ton w1 · radio · radio graj w1 · lua
 # (konsola odpowiada) · radio stan (tytuł ICY) · radio stop · radio glosnosc 50
 # · radio graj …/lista.pls (PLS: https pominięty, 404, strumień) · radio stan
-# (głośność, playlista) · radio glosnosc +10 (na żywo) ·
+# (głośność, playlista) · radio glosnosc +10 (na żywo) · radio stop · radio graj
+# …/zrywa (pierwsze połączenie urwane po ok. 3 s) · po 14 s radio stan (gra znowu)
+# i dziennik (servitor:radio wznowione) · radio stop ·
 # radio stop · https (odmowa: TLS) · 404 · lua. Nagranie: ton 440 +-10 Hz,
 # łącznie >= 3 s; szczyt ostatnich 1,5 s (głośność 60) <= 0,35 szczytu
 # pierwszych 2 s (głośność 100; krzywa sześcienna: 0,216). Wynik QEMU_AUDIO_RADIO_OK.
@@ -225,6 +227,10 @@ if ($Radio) {
         @{ expect = 'radio: [^\r\n]+'; send = "radio stan"; wait = 3 },
         @{ expect = 'radio: [^\r\n]+'; send = "radio glosnosc +10" },
         @{ expect = 'radio: [^\r\n]+'; send = "radio stop"; wait = 3 },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio graj http://radio.test:$httpPort/zrywa" },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio stan"; wait = 14 },
+        @{ expect = 'radio: [^\r\n]+'; send = "dziennik 40" },
+        @{ expect = 'k\$ '; send = "radio stop" },
         @{ expect = 'radio: [^\r\n]+'; send = "radio graj https://radio.test/s" },
         @{ expect = 'radio: [^\r\n]+'; send = "radio graj http://radio.test:$httpPort/brak" },
         @{ expect = 'radio: [^\r\n]+'; send = "lua return 7*8" }
@@ -249,6 +255,10 @@ if ($Radio) {
     if ($tR -notmatch "radio: gra http://radio\.test:$httpPort/lista\.pls «Atrapa FM» \(44100x\d, 64 kb/s, z playlisty\)") { $fail += "playlista PLS nie rozwinięta" }
     if ($tR -notmatch "głośność 50; http://radio\.test:$httpPort/strumien \(z http://radio\.test:$httpPort/lista\.pls\)") { $fail += "radio stan bez głośności albo playlisty" }
     if ($tR -notmatch 'radio: głośność 60') { $fail += "radio glosnosc +10 nie zadziałało" }
+    if ($tR -notmatch "radio: gra http://radio\.test:$httpPort/zrywa [^\r\n]*; servitor radio wznowi po zerwaniu") { $fail += "servitor radio nie wszedł w zasięg przy radio graj" }
+    if ($tR -notmatch "servitor:radio wznowione po: serwer zamknął strumień; gra http://radio\.test:$httpPort/zrywa") { $fail += "servitor radio nie wznowił zerwanego strumienia" }
+    if ($tR -notmatch "radio: http://radio\.test:$httpPort/zrywa — tytuł: Ton 440 Hz; gra: \d+ ms") { $fail += "po wznowieniu radio nie gra" }
+    if ($tR -notmatch "radio: http://radio\.test:$httpPort/zrywa zatrzymane po \d+ ms") { $fail += "radio stop po wznowieniu nie zatrzymał" }
     if ($tR -notmatch "http://radio\.test:$httpPort/strumien") { $fail += "brak adresu po przekierowaniu" }
     if ($tR -notmatch 'radio: Atrapa Ton zatrzymane po \d+ ms') { $fail += "radio stop nie zatrzymał" }
     if ($tR -notmatch 'radio: [^\r\n]*https wymaga TLS') { $fail += "https bez czytelnej odmowy" }

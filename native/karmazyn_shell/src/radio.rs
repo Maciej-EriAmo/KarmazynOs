@@ -24,6 +24,16 @@
 //!
 //! `radio graj` czeka na połączenie i pierwszą ramkę (do ok. 15 s), potem
 //! gra w tle; konsola odpowiada. Katalog: `radio szukaj` (`radio_katalog.rs`).
+//!
+//! **Servitor `radio`** (ziarno `lua_bin/radio.lua`): zamiar „ma grać” to
+//! atom `graj` w `radio:ustawienia` (stacja, adres, liczba prób, termin
+//! następnej). `radio stop` go odpina. Gdy uchwyt nośnika radia z tej sesji
+//! skończył grać (zerwanie, serwer zamknął strumień), a zamiar jest, PID 1
+//! budzi servitor przez T; krok woła `karmazyn.radio.wznow()`. Nowe
+//! połączenie powstaje, zanim martwy uchwyt zostanie zdjęty — po nieudanej
+//! próbie zerwanie nadal widać. Odstęp: 0, 4, 8 … 60 s, najwyżej
+//! [`MAX_PROB`] prób (połączenie blokuje PID 1). Po restarcie płyty nie ma
+//! uchwytu z tej sesji, więc nic nie gra samo; `radio wznow` gra zamiar.
 
 use karmazyn_substrate::{AtomId, BubbleId, Store, T_INIT};
 use std::time::Duration;
@@ -35,6 +45,12 @@ const STRUMIEN: &str = "radio";
 const BABEL_STRUMIENIA: &str = "dzwiek:radio";
 const ATOM: &str = "stacja";
 const GLOSNOSC_DOMYSLNA: u32 = 100;
+/// Servitor wznawiania (bąbel kodu z ziarna `lua_bin/radio.lua`).
+pub const SERVITOR: &str = "radio";
+/// Zamiar „ma grać” w `radio:ustawienia`.
+const ZAMIAR: &str = "graj";
+pub const MAX_PROB: u32 = 10;
+const ODSTEP_MAX: u64 = 60;
 const MAX_NAZWA: usize = 40;
 /// Najdłuższa cisza serwera w trakcie grania.
 const CZEKANIE: Duration = Duration::from_secs(15);
@@ -283,6 +299,99 @@ fn gra_radio(app: &crate::App) -> bool {
     app.dzwiek.borrow().as_ref().is_some_and(|g| g.strumien() == STRUMIEN)
 }
 
+// ── zamiar i wznawianie (servitor `radio`) ──────────────────────────────
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zamiar {
+    pub stacja: String,
+    pub adres: String,
+    pub proby: u32,
+    /// Czas uniksowy najbliższej dozwolonej próby.
+    pub nastepna: u64,
+}
+
+pub fn zamiar(store: &Store) -> Option<Zamiar> {
+    let b = find_ustawienia(store)?;
+    let a = zwiazany(store, b, ZAMIAR)?;
+    Some(Zamiar {
+        stacja: pole(store, a, "stacja=")?,
+        adres: pole(store, a, "adres=")?,
+        proby: pole(store, a, "proby=").and_then(|p| p.parse().ok()).unwrap_or(0),
+        nastepna: pole(store, a, "nastepna=").and_then(|p| p.parse().ok()).unwrap_or(0),
+    })
+}
+
+fn zapisz_zamiar(store: &Store, z: &Zamiar) -> Result<(), String> {
+    let p = format!("stacja={}\nadres={}\nproby={}\nnastepna={}\n", z.stacja, z.adres, z.proby, z.nastepna);
+    zapisz(store, ustawienia(store), ZAMIAR, ZAMIAR, p).map(|_| ())
+}
+
+/// `radio stop`, `dzwiek …`: radio nie ma już grać — zamiar odpięty, stygnie.
+pub fn porzuc(store: &Store) {
+    if let Some(b) = find_ustawienia(store) {
+        store.unbind(b, ZAMIAR);
+    }
+}
+
+/// Odstęp po `proby` nieudanych próbach: 0, 4, 8, 16 … 60 s.
+pub fn odstep(proby: u32) -> u64 {
+    if proby == 0 {
+        0
+    } else {
+        (2u64 << proby.min(6)).min(ODSTEP_MAX)
+    }
+}
+
+/// Czy uchwyt radia z tej sesji skończył grać, a zamiar każe grać dalej
+/// (i odstęp minął). Bez uchwytu (po restarcie, po `radio stop`) — nie.
+pub fn do_wznowienia(store: &Store, dzwiek: &std::cell::RefCell<Option<karmazyn_dzwiek::odtwarzacz::Gra>>, teraz: u64) -> bool {
+    let skonczone = dzwiek
+        .borrow()
+        .as_ref()
+        .is_some_and(|g| g.strumien() == STRUMIEN && g.wynik().is_some());
+    skonczone && zamiar(store).is_some_and(|z| z.proby < MAX_PROB && teraz >= z.nastepna)
+}
+
+/// `karmazyn.radio.wznow()`: `None` = nic do zrobienia; napis = gra znowu;
+/// błąd = próba nieudana (zapisana w zamiarze z terminem następnej).
+pub fn wznow(store: &Store, dzwiek: &std::cell::RefCell<Option<karmazyn_dzwiek::odtwarzacz::Gra>>) -> Result<Option<String>, String> {
+    let teraz = crate::dhcp::now_secs();
+    if !do_wznowienia(store, dzwiek, teraz) {
+        return Ok(None);
+    }
+    let mut z = zamiar(store).expect("sprawdzone");
+    // koniec źródła = serwer zamknął strumień; błąd dogrywania (np. DRAIN po
+    // niedopełnieniu karty) jest wtedy skutkiem, nie przyczyną
+    let powod = match dzwiek.borrow().as_ref().map(|g| (g.stan().koniec_zrodla, g.wynik())) {
+        Some((false, Some(Err(e)))) => e,
+        _ => "serwer zamknął strumień".into(),
+    };
+    match otworz_radio(store, &z.stacja, &z.adres) {
+        Ok((o, linia)) => {
+            // martwy uchwyt dopiero teraz: urządzenie już zwolnione przez jego koniec
+            if let Some(g) = dzwiek.borrow_mut().take() {
+                let _ = g.zatrzymaj();
+            }
+            *dzwiek.borrow_mut() = Some(o.graj_w_tle());
+            z.proby = 0;
+            z.nastepna = 0;
+            zapisz_zamiar(store, &z)?;
+            Ok(Some(format!("wznowione po: {powod}; {linia}")))
+        }
+        Err(e) => {
+            z.proby += 1;
+            z.nastepna = teraz + odstep(z.proby);
+            zapisz_zamiar(store, &z)?;
+            let dalej = if z.proby >= MAX_PROB {
+                "koniec prób (radio wznow)".to_string()
+            } else {
+                format!("następna za {} s", odstep(z.proby))
+            };
+            Err(format!("{}: {e} (próba {}/{MAX_PROB}, {dalej})", z.stacja, z.proby))
+        }
+    }
+}
+
 // ── polecenie ───────────────────────────────────────────────────────────
 
 /// `radio …` w shellu.
@@ -335,7 +444,12 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
             Some(k) => graj(app, k),
             None => Err("usage: radio graj <nr|nazwa|w<nr>|http://…>".into()),
         },
+        "wznow" | "wznów" => match zamiar(&app.store) {
+            Some(z) => graj_zamiar(app, &z.stacja, &z.adres),
+            None => Err("nic do wznowienia (radio graj …)".into()),
+        },
         "stop" => {
+            porzuc(&app.store);
             if gra_radio(app) {
                 let g = app.dzwiek.borrow_mut().take().expect("gra radio");
                 let stacja = grane(&app.store).map(|g| g.stacja).unwrap_or_else(|| "radio".into());
@@ -365,14 +479,16 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
 }
 
 fn graj(app: &crate::App, kto: &str) -> Result<String, String> {
-    use karmazyn_dzwiek::odtwarzacz::{Glosnosc, Odtwarzacz, Ustawienia};
-    use karmazyn_dzwiek::zrodlo::{Mp3, Zrodlo};
-
     let (stacja, adres) = if kto.contains("://") {
         (kto.to_string(), kto.to_string())
     } else {
         znajdz(&app.store, kto).ok_or_else(|| format!("{kto}: nie ma takiej stacji"))?
     };
+    graj_zamiar(app, &stacja, &adres)
+}
+
+/// Gra `stacja` i zapisuje zamiar; servitor `radio` wchodzi w zasięg.
+fn graj_zamiar(app: &crate::App, stacja: &str, adres: &str) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     if crate::is_pid1() {
         let _ = crate::disk::mount_dev();
@@ -382,34 +498,54 @@ fn graj(app: &crate::App, kto: &str) -> Result<String, String> {
     if let Some(g) = app.dzwiek.borrow_mut().take() {
         let _ = g.zatrzymaj();
     }
-    let store = app.store.clone();
+    let (o, mut linia) = otworz_radio(&app.store, stacja, adres)?;
+    *app.dzwiek.borrow_mut() = Some(o.graj_w_tle());
+    zapisz_zamiar(&app.store, &Zamiar { stacja: stacja.into(), adres: adres.into(), proby: 0, nastepna: 0 })?;
+    if app.lua.code_src(&app.store, SERVITOR).is_some() {
+        match crate::servitor::up(&app.store, &app.lua, SERVITOR) {
+            Ok(_) => linia.push_str("; servitor radio wznowi po zerwaniu"),
+            Err(e) => linia.push_str(&format!("; bez wznawiania: {e}")),
+        }
+    }
+    Ok(linia)
+}
+
+/// Połączenie, dekoder, wyjście i stan grania w Store; jeszcze nie gra.
+fn otworz_radio(
+    store: &Store,
+    stacja: &str,
+    adres: &str,
+) -> Result<(karmazyn_dzwiek::odtwarzacz::Odtwarzacz, String), String> {
+    use karmazyn_dzwiek::odtwarzacz::{Glosnosc, Odtwarzacz, Ustawienia};
+    use karmazyn_dzwiek::zrodlo::{Mp3, Zrodlo};
+
+    let dla_dns = store.clone();
     let rozwiaz = move |host: &str, port: u16| -> Result<std::net::SocketAddr, String> {
-        let r = crate::dns::resolve(&store, host)?;
+        let r = crate::dns::resolve(&dla_dns, host)?;
         Ok(std::net::SocketAddr::from((r.addrs[0], port)))
     };
-    let s = karmazyn_radio::polacz(&adres, &rozwiaz, CZEKANIE)?;
+    let s = karmazyn_radio::polacz(adres, &rozwiaz, CZEKANIE)?;
     let info = s.info.clone();
     let tytul = s.tytul.clone();
     let zrodlo = Mp3::z_czytnika(Box::new(s))?;
     let f = zrodlo.format();
     let out = karmazyn_dzwiek::wyjscie::systemowe(f)?;
     let ust = Ustawienia { atomow_na_epoke: 0, ..Ustawienia::default() };
-    let mut o = Odtwarzacz::new(&app.store, STRUMIEN, Box::new(zrodlo), out, ust)?;
+    let mut o = Odtwarzacz::new(store, STRUMIEN, Box::new(zrodlo), out, ust)?;
     // stan grania = atomy w bąblu strumienia (otwartym przez Odtwarzacz::new)
-    let b = zapisz_grane(&app.store, &stacja, &info)?;
-    let st = app.store.clone();
+    let b = zapisz_grane(store, stacja, &info)?;
+    let st = store.clone();
     tytul.przy_zmianie(move |t| {
         let _ = zapisz(&st, b, "tytul", "tytul", format!("tytul={t}\n"));
     });
     // głośność: atom `glosnosc` czytany co porcję (bąbel ustawień ustalony raz)
-    let st = app.store.clone();
-    let u = ustawienia(&app.store);
+    let st = store.clone();
+    let u = ustawienia(store);
     o.ustaw_glosnosc(Glosnosc::z(move || glosnosc_w(&st, Some(u))));
-    *app.dzwiek.borrow_mut() = Some(o.graj_w_tle());
     let nazwa = info.nazwa.as_deref().map(|n| format!(" «{n}»")).unwrap_or_default();
     let br = info.bitrate.map(|b| format!(", {b} kb/s")).unwrap_or_default();
     let z_listy = if info.playlista.is_some() { ", z playlisty" } else { "" };
-    Ok(format!("gra {stacja}{nazwa} ({}{br}{z_listy})", f.opis()))
+    Ok((o, format!("gra {stacja}{nazwa} ({}{br}{z_listy})", f.opis())))
 }
 
 fn stan(app: &crate::App) -> String {
@@ -423,10 +559,16 @@ fn stan(app: &crate::App) -> String {
     };
     let st = g.stan();
     let ile = format!("{} ms, atomów {}, w kolejce {}, ciepłych {}", st.zagrane_ms, st.zagrane_atomy, st.w_kolejce, st.cieple);
+    let wznawianie = match zamiar(&app.store) {
+        Some(z) if z.proby >= MAX_PROB => " — koniec prób wznowienia (radio wznow)".to_string(),
+        Some(z) if z.proby > 0 => format!(" — wznawianie: próba {}/{MAX_PROB}", z.proby),
+        Some(_) => " — wznawianie".to_string(),
+        None => String::new(),
+    };
     let gra = match g.wynik() {
         None => format!("gra: {ile}"),
-        Some(Ok(())) => format!("koniec strumienia: {ile}"),
-        Some(Err(e)) => format!("błąd: {e}"),
+        Some(Ok(())) => format!("koniec strumienia: {ile}{wznawianie}"),
+        Some(Err(e)) => format!("błąd: {e}{wznawianie}"),
     };
     let tytul = s.tytul.unwrap_or_else(|| "-".into());
     let lista = s.playlista.map(|p| format!(" (z {p})")).unwrap_or_default();
@@ -469,6 +611,28 @@ mod tests {
         s.atom_set_guest(obcy, 0, Some(b"adres=http://h/\n".to_vec()));
         s.bind(root(&s), "notatka", obcy).unwrap();
         assert_eq!(stacje(&s).len(), 1);
+    }
+
+    #[test]
+    fn zamiar_w_swiecie_i_odstepy() {
+        let s = Store::new(true);
+        assert_eq!(zamiar(&s), None);
+        let z = Zamiar { stacja: "jazz".into(), adres: "http://j/".into(), proby: 2, nastepna: 99 };
+        zapisz_zamiar(&s, &z).unwrap();
+        assert_eq!(zamiar(&s), Some(z));
+        // zamiar to ustawienie, nie stacja; przeżywa epoki
+        assert!(stacje(&s).is_empty());
+        for _ in 0..200 {
+            s.tick();
+        }
+        assert!(zamiar(&s).is_some());
+        // bez uchwytu z tej sesji (np. po restarcie) nic nie wznawia
+        let brak = std::cell::RefCell::new(None);
+        assert!(!do_wznowienia(&s, &brak, 1000));
+        assert_eq!(wznow(&s, &brak).unwrap(), None);
+        porzuc(&s);
+        assert_eq!(zamiar(&s), None);
+        assert_eq!((0..8).map(odstep).collect::<Vec<_>>(), vec![0, 4, 8, 16, 32, 60, 60, 60]);
     }
 
     #[test]
