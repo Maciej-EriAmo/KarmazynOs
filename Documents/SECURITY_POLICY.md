@@ -112,6 +112,8 @@ Polecenie `ochrona` pokazuje tryb i każde osłabienie z opisem. Linia startowa 
 | `KARMAZYN_LUA_BUDGET` | `0` | gość Lua bez limitu instrukcji |
 | `KARMAZYN_LUA_MEM_MB` | `0` | gość Lua bez limitu sterty |
 
+**Nie są osłabieniem:** `KARMAZYN_DNS` i serwer z `net dns serwer` (atom `resolver`). Odpowiedź DNS nie jest uwierzytelniona i nie daje zaufania: tunel Cynober przypina klucz węzła pod nazwą (`host:port`), więc podmieniony adres kończy się odrzuconym podpisem albo pytaniem TOFU, nie cichym połączeniem. Parser odpowiedzi (`dns.rs`) jest bez `unsafe`, z limitem skoków kompresji i bez alokacji z liczników nagłówka.
+
 W trybie ścisłym PSK, profil i `server_pk` przychodzą tylko z zapieczętowanego profilu (`client.kafx`), a hasło klucza tylko z klawiatury.
 
 **Kiedy którego:** ścisły dla płyty używanej naprawdę (wpis `KARMAZYN_SECURITY=strict` w `grub.cfg` własnego obrazu); zwykły dla bramek QEMU i pracy nad systemem, gdzie osłabienia są świadome i widoczne.

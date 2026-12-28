@@ -752,6 +752,18 @@ impl Client {
             .map_err(|e| Error(format!("{host}:{port}: {e}")))?
             .next()
             .ok_or_else(|| Error(format!("{host}:{port}: brak adresu")))?;
+        Self::connect_resolved(host, port, addr, timeout, trust)
+    }
+
+    /// Jak [`Client::connect_with`], gdy nazwę rozwiązał już wołający (np. PID 1
+    /// bez resolvera libc). Pin i komunikaty używają `host:port`, nie `addr`.
+    pub fn connect_resolved(
+        host: &str,
+        port: u16,
+        addr: std::net::SocketAddr,
+        timeout: Duration,
+        trust: &identity::Trust<'_>,
+    ) -> Result<Client> {
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
             .map_err(|e| Error(format!("Nie można połączyć z {host}:{port}: {e}")))?;
         s.set_read_timeout(Some(timeout))?;

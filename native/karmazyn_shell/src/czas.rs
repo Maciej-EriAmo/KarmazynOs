@@ -129,7 +129,9 @@ pub fn check(store: &Store) -> Report {
     let ntp = std::env::var("KARMAZYN_NTP")
         .ok()
         .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
+        .filter(|v| !v.is_empty())
+        // nazwa serwera przez resolver PID 1 (dns.rs); błąd zostawia nazwę i wyjdzie w zapytaniu
+        .map(|h| crate::dns::resolve_addr(store, &h, 123).map(|a| a.to_string()).unwrap_or(h));
     check_with(store, ntp.as_deref(), SystemTime::now(), query_sntp_bounded)
 }
 

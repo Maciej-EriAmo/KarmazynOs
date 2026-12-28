@@ -22,7 +22,7 @@
 | Trwałość | Store = świat DBase `karmazyn_store_v1.4_kafx` w `/data/cynober/worlds/`: migawka `karmazyn.kafd` (KAFD w KAFX) + dziennik zmian `karmazyn.kafs` (ramki KAFS w KX1, `WorldLog` w `karmazyn_kafd`). Autosync dopisuje tylko zmienione dokumenty (bez T); `sync` i próg (dziennik > migawka, min. 256 KiB) = pełna migawka i pusty dziennik. Świat nieczytelny = zapis wstrzymany. `disk` pokazuje `dziennik=` |
 | Klucz i ochrona | `master.key` pod hasłem (KWK1, pytanie na konsoli przy starcie; 3 złe = świat zamknięty, zapis wstrzymany, `odblokuj`); świat KAFX szyfrowany AES-GCM, dziennik `.kafs` z łańcuchem SHA-256; odpowiedzi agenta tylko z ważnym podpisem; osłabiające zmienne z linii jądra: jedna lista `WEAKENERS` (`security.rs`), domyślnie `[WARN] ochrona`, z `KARMAZYN_SECURITY=strict` zdejmowane ze środowiska przed pierwszym odczytem (nieznana wartość = ścisły); polecenie `ochrona`. Polityka: [`SECURITY_POLICY.md`](SECURITY_POLICY.md) |
 | KAFD natywnie | `native/karmazyn_kafd`: v2.0/v2.1/KTIX/v1-odczyt, KAFS, dziennik, compact, KAFX/KX1, świat DBase (`world`, cecha `substrate`), `WorldLog` — bajt w bajt z Pythonem |
-| Sieć | `KARMAZYN_IP` / `KARMAZYN_GW` (grub.cfg: QEMU, host = 10.0.2.2) albo `KARMAZYN_NET=dhcp` (`dhcp.rs`: dzierżawa = atom `dhcp` w korzeniu `net`, odnowienie po T1 przez servitor `dhcp`), `KARMAZYN_NET=off`; virtio_net; polecenia `net` / `net status` / `net down` / `net up` / `net dhcp [iface\|pokaż]` (bez `/proc`: `if_nameindex` + ioctl); `KARM_PSK`, `KARM_HSS_PROFILE` i `server_pk` z aktywnego profilu w `/data/cynober/client.json` (obok `master.key`); brak pliku = ECDH, `proto` = HSS proto |
+| Sieć | `KARMAZYN_IP` / `KARMAZYN_GW` (grub.cfg: QEMU, host = 10.0.2.2) albo `KARMAZYN_NET=dhcp` (`dhcp.rs`: dzierżawa = atom `dhcp` w korzeniu `net`, odnowienie po T1 przez servitor `dhcp`), `KARMAZYN_NET=off`; virtio_net; polecenia `net` / `net status` / `net down` / `net up` / `net dhcp [iface\|pokaż]` (bez `/proc`: `if_nameindex` + ioctl); DNS: własny resolver PID 1 (`dns.rs`), serwery z atomu `resolver` (`net dns serwer`) → `KARMAZYN_DNS` (grub.cfg `10.0.2.3`) → dzierżawa, pamięć = atomy w bąblu `dns` (bez reach, żyją T), `net dns <nazwa>`, `db connect <nazwa>`, `KARMAZYN_NTP=<nazwa>`; `KARM_PSK`, `KARM_HSS_PROFILE` i `server_pk` z aktywnego profilu w `/data/cynober/client.json` (obok `master.key`); brak pliku = ECDH, `proto` = HSS proto |
 | Karmin_DB | `native/karmazyn_cynober`: **Cynober-Secure-1.3** — serwer podpisuje transkrypt kluczem Ed25519 węzła, klient go przypina (`/data/cynober/znane_wezly.json`); klucz węzła `/data/cynober/node_key.kafx` (bez dysku: do końca sesji). ECDH, HSS `proto`/`standard`/`production`, HSL-1.1, PSK, QKD, media przez ramki KAFS (`put_media`/`get_media` w bibliotece). Shell: `db connect` (nieznany serwer: pytanie o odcisk na terminalu, bez terminala odmowa) / `db <KarminQL>` / `db info` (kafs=, odcisk, źródło zaufania) / `db kim` / `db znane` / `db zapomnij` / `db close` — poleceń mediów w shellu jeszcze nie ma. Spec: `DBase/docs/CYNOBER_IDENTITY.md` |
 | Agent | `agent pytaj / czytaj / status / czyść` (`agent.rs`): bąbel `km_<id>` w Karmin_DB przez otwarty `db`; stan lokalny w bąblu `agent` Store. Szyna we wspólnym świecie `karmin_ae` (`KARMAZYN_AGENT_WORLD` / `KM_WORLD`; bez świata każde połączenie ma własny magazyn). Listener na hoście: `karmazyn_listener.py` w repo Karmin_Ae. LLM: `holon_llm` (konfiguracja: Ollama `gemma3:4b` — na tej maszynie niezainstalowana) albo model Most z `model_Ai_breit` (`holon_backend.py --listen`). Bramka `qemu_agent.ps1` (mock LLM) |
 | Narzędzia | bąbel kodu: etykieta = nazwa, źródło w atomie `src` (E=`lua`), bąbel jest korzeniem. `tool <etykieta>`, `require` po `code.link` albo w górę rodziców, `nano`/`edit` na źródle. `lua_bin/` jest ziarnem wchłanianym przez PID 1 |
@@ -57,6 +57,12 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 **CI (`.github/workflows/gate.yml`, `actions/checkout` i `setup-python` v7 — Node 24):** `cargo test` dla slab, substrate, lisp, kafd (`--features substrate`), cynober, shell, kcc, dzwiek + build kentry (z katalogu `boot/kentry`). Bez QEMU, bez `cross_check.py` i `live_check.py` (potrzebują DBase).
 
 ---
+
+## Sesja 2026-12-28 — DNS (T1)
+
+- Gałąź `feat/dns`: nazwy rozwiązuje PID 1 (`native/karmazyn_shell/src/dns.rs`, RFC 1035, A po UDP, CNAME, NXDOMAIN; parser bez `unsafe`, z limitem skoków kompresji, test przekłamań). Serwery: atom `resolver` w korzeniu `net` → `KARMAZYN_DNS` → `dns=` dzierżawy. Pamięć podręczna = atomy w bąblu `dns` (dziecko `net`, nie korzeń): żyją T, nie idą na dysk, TTL ogranicza. `Client::connect_resolved` w `karmazyn_cynober` (pin pod nazwą). `grub.cfg`: `KARMAZYN_DNS=10.0.2.3`. Atrapa `boot/linux/dns_atrapa.py`.
+- Zielone na płycie z tej gałęzi: `qemu_net` (KARMAZYN_DNS, serwer w świecie, A, CNAME, pamięć, NXDOMAIN, `db connect karmin.test`), `qemu_net -Dhcp` (serwer z dzierżawy), `qemu_disk`, `qemu_serial`; `cargo test` shell (55) i cynober.
+- Odblokowane: R1 radia (HTTP/ICY po nazwie stacji).
 
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 
@@ -153,7 +159,6 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
 
 1. **Stos sieciowy — reszta faz 1–2** (plan: `Documents/net_stack_plan.md`; `net`, DHCP i odnowienie zrobione 2026-12-17):
    - `net route` — tablica tras przez netlink `RTM_GETROUTE` (na płycie nie ma `/proc`);
-   - DNS z dzierżawy (zapisany w atomie `dhcp`, nieużywany) — najpierw ustalić, kto rozwiązuje nazwy (`db connect host`);
    - bramka dla ścieżek bez testu: odnowienie bez odpowiedzi serwera → DISCOVER, odstęp 60 s po nieudanej próbie (slirp zawsze odpowiada — potrzebny serwer DHCP, który milknie);
    - `net status <iface>` filtruje po nazwie (dziś pokazuje wszystkie).
 
