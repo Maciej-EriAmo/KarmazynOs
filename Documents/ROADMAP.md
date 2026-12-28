@@ -16,7 +16,7 @@ Płyta `out/KarmazynOS.iso` startuje jądro Linuksa jako nośnik, a PID 1 to `ka
 
 | # | Etap | Zależy od | Bramka | Plan |
 |---|------|-----------|--------|------|
-| T1 | **Sieć: reszta faz 1–2.** `net route` (netlink `RTM_GETROUTE`, bez `/proc`), `net status <iface>`, DNS z dzierżawy (najpierw: kto rozwiązuje nazwy dla `db connect host`) | — | `qemu_net.ps1`, `qemu_net.ps1 -Dhcp` | [`net_stack_plan.md`](net_stack_plan.md) |
+| T1 | **Sieć: reszta faz 1–2.** DNS ✅ (2026-12-28: resolver PID 1 `dns.rs`, `net dns`, `db connect <nazwa>`). Zostało: `net route` (netlink `RTM_GETROUTE`, bez `/proc`), `net status <iface>` | — | `qemu_net.ps1`, `qemu_net.ps1 -Dhcp` | [`net_stack_plan.md`](net_stack_plan.md) |
 | T2 | **Bramka dla ścieżek DHCP bez testu.** Gdy serwer milczy przy odnowieniu, płyta przechodzi do DISCOVER i czeka 60 s przed kolejną próbą. Potrzebny jest serwer DHCP, który milknie (slirp zawsze odpowiada) | T1 | nowy wariant `qemu_net.ps1` | `net_stack_plan.md` |
 | T3 | **Decyzje otwarte:** domyślne DHCP bez `KARMAZYN_IP`; `KARMAZYN_SECURITY=strict` w `grub.cfg` płyty; `*_MASTER_KEY_FILE` jako osłabienie (§5.1 polityki) | użytkownik | — | `SESSION_CONTINUE.md` § Do decyzji |
 | T4 | **Agent z modelem konwersacyjnym.** Potrzebny backend (Ollama `gemma3:4b` albo klucz do chmury). Do sprawdzenia: długie odpowiedzi, polskie znaki, role w świecie `karmin_ae` | instalacja poza repo | `qemu_agent.ps1` z prawdziwym LLM | `SESSION_CONTINUE.md` pkt 0 |
@@ -29,7 +29,7 @@ Płyta `out/KarmazynOS.iso` startuje jądro Linuksa jako nośnik, a PID 1 to `ka
 | N2 | **Python czyta dziennik świata** (`.kafs` w DBase `load_documents`). Bez tego zmiany zrobione po ostatnim `sync` są niewidoczne dla Pythona | — | `cross_check.py`, testy DBase | `SESSION_CONTINUE.md` pkt 4 |
 | N3 | **Bramki zgodności w CI:** `cross_check.py` i `live_check.py` z checkoutem DBase | dostęp CI do DBase | `gate.yml` | `SESSION_CONTINUE.md` pkt 6 |
 | N4 | **Media z `k$`.** Polecenia `db put` / `db get` dla atomów. Najpierw trzeba ustalić źródło i cel w pojęciach Karmazyna | — | `qemu_net.ps1` z put/get | `SESSION_CONTINUE.md` pkt 3 |
-| N5 | **Radiozaur i AstraEdit jako ministrowie.** Dźwięk na atomach (ramka PCM = atom) ✅ D1; wyjście ALSA na płycie ✅ D2; atom 1 s, gra w tle, świat tylko z osiągalnych ✅ D3; własny dekoder MP3 (MPEG-1/2/2.5) ✅ D4; dalej radio HTTP/ICY, edytor `karmazyn_astra` z `editor.rs` | DNS (T1) dla radia | `cargo test` crate'ów, `qemu_audio.ps1` | [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) |
+| N5 | **Radiozaur i AstraEdit jako ministrowie.** Dźwięk na atomach (ramka PCM = atom) ✅ D1; wyjście ALSA na płycie ✅ D2; atom 1 s, gra w tle, świat tylko z osiągalnych ✅ D3; własny dekoder MP3 (MPEG-1/2/2.5) ✅ D4; dalej radio HTTP/ICY, edytor `karmazyn_astra` z `editor.rs` | DNS ✅ | `cargo test` crate'ów, `qemu_audio.ps1` | [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) |
 
 ## Później — duże etapy
 

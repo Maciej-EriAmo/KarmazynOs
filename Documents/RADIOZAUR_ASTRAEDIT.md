@@ -105,7 +105,7 @@ radio stan            stacja, tytuł z ICY, w kolejce, ciepłe ramki
 
 ### Blokery
 
-1. **DNS.** Na płycie nikt dziś nie rozwiązuje nazw (ROADMAP T1). Bez tego działa tylko adres IP stacji.
+1. ~~**DNS.**~~ Zrobione 2026-12-28: `dns::resolve` w PID 1 (`net dns <nazwa>`); radio woła `dns::resolve_addr` przed `TcpStream::connect`.
 2. **TLS.** Część stacji i Radio-Browser działają po HTTPS. Na start: tylko `http://` (Radio-Browser odpowiada też po HTTP). TLS wymaga osobnej decyzji (własny crate czy obcy) i przeglądu z §5 polityki bezpieczeństwa.
 3. **Sieć z zewnątrz** to nowa powierzchnia ataku: dekoder MP3 parsuje dane od obcego serwera w PID 1. Dekoder musi być bez `unsafe`, z limitami rozmiarów i fuzzem przed wpięciem w płytę (SECURITY_POLICY §5).
 
@@ -150,7 +150,7 @@ F5 w AstraEdit na płycie = `run` / `tool` na bąblu kodu (Lua, Lisp) w tym samy
 | D3 | Atom 1 s, wątek wyjścia (`dzwiek sinus` w tle, `dzwiek stop`), świat tylko z atomów osiągalnych ✅ | D2 | `qemu_audio.ps1` (dwa tony, stop), `qemu_disk.ps1` (wolny atom poza światem), `cross_check.py` |
 | D4 | `karmazyn_mp3`: Layer III MPEG-1 (CBR/VBR, mono/stereo/MS, bloki krótkie), bez `unsafe`; źródło `zrodlo::Mp3` w `karmazyn_dzwiek` ✅ | — | zgodność z ffmpeg (mpv) 97,6–101 dB SNR, różnica ≤ 1 LSB na 9 wektorach; skróty w `tests/wektory.rs`; losowe uszkodzenia i ucięcia |
 | D4b | MPEG-2/2.5 (LSF: 8–24 kHz, niskie bitrate radia), czynniki skali LSF, intensywność LSF ✅ | D4 | 12 wektorów na 6 częstotliwościach LSF: 97,1–100,9 dB SNR, ≤ 1 LSB; skróty MPEG-2 22,05 kHz i MPEG-2.5 8 kHz w `tests/wektory.rs` |
-| R1 | `karmazyn_radio`: HTTP/1.1 + ICY, stacje jako atomy | D3, D4, DNS (T1) | serwer testowy na hoście (`python -m http.server` z plikiem MP3 i nagłówkami ICY) → `qemu_audio.ps1 -Radio` |
+| R1 | `karmazyn_radio`: HTTP/1.1 + ICY, stacje jako atomy | D3, D4, DNS ✅ | serwer testowy na hoście (`python -m http.server` z plikiem MP3 i nagłówkami ICY) → `qemu_audio.ps1 -Radio` |
 | R2 | Radio-Browser, ulubione, skóra Lua `radio`, servitor `radio` | R1 | jak R1 + wyszukiwanie z atrapą API |
 | R3 | TLS (decyzja: własny czy obcy) | R1 | osobny plan |
 | A1 | `karmazyn_astra` wydzielony z `editor.rs`, shell używa crate'a | — | testy `editor.rs` przeniesione; `qemu_serial.ps1` (edit) |

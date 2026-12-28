@@ -18,6 +18,7 @@ mod ext2;
 mod klucz;
 mod kompilator;
 mod dhcp;
+mod dns;
 mod net;
 mod security;
 mod servitor;
@@ -799,7 +800,7 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
     }
 }
 
-/// `net` / `net status` · `net down [iface]` · `net up [iface]` · `net dhcp [iface]`.
+/// `net` / `net status` · `net down [iface]` · `net up [iface]` · `net dhcp [iface]` · `net dns …`.
 /// Zmiana stanu tylko na płycie (PID 1) — shell na hoście nie rusza sieci hosta.
 fn net_cmd(app: &App, parts: &[&str]) -> Outcome {
     let sub = parts.get(1).copied().unwrap_or("status");
@@ -856,8 +857,9 @@ fn net_cmd(app: &App, parts: &[&str]) -> Outcome {
             let _ = disk::load_modules();
             take_lease(app, &iface.map(str::to_string).unwrap_or_else(net::default_iface))
         }
+        "dns" => return net_dns(app, &parts[2..]),
         _ => {
-            println!("usage: net [status] | net down [iface] | net up [iface] | net dhcp [iface|pokaż]");
+            println!("usage: net [status] | net down [iface] | net up [iface] | net dhcp [iface|pokaż] | net dns [nazwa | serwer <adres[:port]>,… | serwer -]");
             return Outcome::Err;
         }
     };
@@ -868,6 +870,65 @@ fn net_cmd(app: &App, parts: &[&str]) -> Outcome {
         }
         Err(e) => {
             println!("net {sub}: {e}");
+            Outcome::Err
+        }
+    }
+}
+
+/// `net dns` (serwery i pamięć) · `net dns <nazwa>` · `net dns serwer <adres[:port]>,…`
+/// · `net dns serwer -` (z powrotem KARMAZYN_DNS / dzierżawa).
+fn net_dns(app: &App, args: &[&str]) -> Outcome {
+    match args {
+        [] => {
+            let (v, from) = dns::servers(&app.store);
+            if v.is_empty() {
+                println!("net dns: brak serwera (net dns serwer <adres> · KARMAZYN_DNS · dzierżawa DHCP)");
+            } else {
+                let l: Vec<String> = v.iter().map(|a| a.to_string()).collect();
+                println!("net dns: {} ({from})", l.join(","));
+            }
+            for e in dns::cached(&app.store) {
+                println!("  {e}");
+            }
+            Outcome::Ok
+        }
+        ["serwer", "-"] => {
+            dns::set_servers(&app.store, None);
+            let (v, from) = dns::servers(&app.store);
+            let l: Vec<String> = v.iter().map(|a| a.to_string()).collect();
+            println!("net dns serwer: usunięty; teraz {} ({from})", if l.is_empty() { "-".into() } else { l.join(",") });
+            Outcome::Ok
+        }
+        ["serwer", rest @ ..] if !rest.is_empty() => match dns::parse_servers(&rest.join(" ")) {
+            Ok(v) if !v.is_empty() => {
+                dns::set_servers(&app.store, Some(&v));
+                let l: Vec<String> = v.iter().map(|a| a.to_string()).collect();
+                println!("net dns serwer: {}", l.join(","));
+                Outcome::Ok
+            }
+            Ok(_) => {
+                println!("usage: net dns serwer <adres[:port]>,… | net dns serwer -");
+                Outcome::Err
+            }
+            Err(e) => {
+                println!("net dns serwer: {e}");
+                Outcome::Err
+            }
+        },
+        [name] => match dns::resolve(&app.store, name) {
+            Ok(r) => {
+                let l: Vec<String> = r.addrs.iter().map(|a| a.to_string()).collect();
+                let ttl = if r.ttl > 0 { format!("ttl {} s, ", r.ttl) } else { String::new() };
+                println!("net dns: {name} → {} ({ttl}z {})", l.join(","), r.from);
+                Outcome::Ok
+            }
+            Err(e) => {
+                println!("net dns: {e}");
+                Outcome::Err
+            }
+        },
+        _ => {
+            println!("usage: net dns [nazwa | serwer <adres[:port]>,… | serwer -]");
             Outcome::Err
         }
     }
@@ -979,7 +1040,15 @@ fn db_connect(app: &App, target: &str, port: Option<&str>) -> Outcome {
         expected: None,
         prompt: console::is_terminal().then_some(&ask as &dyn Fn(&str, &str, &str) -> bool),
     };
-    match karmazyn_cynober::Client::connect_with(&host, port, Duration::from_secs(30), &trust) {
+    // nazwę rozwiązuje PID 1 (dns.rs), nie libc: płyta nie ma /etc/resolv.conf
+    let addr = match dns::resolve_addr(&app.store, &host, port) {
+        Ok(a) => a,
+        Err(e) => {
+            println!("db: {host}:{port}: {e}");
+            return Outcome::Err;
+        }
+    };
+    match karmazyn_cynober::Client::connect_resolved(&host, port, addr, Duration::from_secs(30), &trust) {
         Ok(c) => {
             let i = &c.info;
             println!(
@@ -2238,6 +2307,9 @@ fn print_help() {
   net dhcp [iface]              adres, maska, brama z DHCP; dzierżawa = atom dhcp w bąblu net;
                                 servitor dhcp odnawia ją po T1 (karmazyn.net.odnow)
   net dhcp pokaż                dzierżawa zapisana w świecie
+  net dns [nazwa]               serwery DNS i pamięć / adres IPv4 nazwy (własny resolver PID 1)
+  net dns serwer <adres[:port]> serwer w świecie (atom resolver w net); `-` usuwa;
+                                bez niego KARMAZYN_DNS, potem dns= z dzierżawy DHCP
   db connect <host> [port]      tunel Cynober-Secure-1.3 (HSS/ECDH + podpis węzła + HSL)
                                 PSK, profil HSS, server_pk: /data/cynober/client.json
                                 (po odblokowaniu klucza pieczętowany do client.kafx)
