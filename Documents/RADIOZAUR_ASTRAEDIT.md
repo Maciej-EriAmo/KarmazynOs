@@ -151,6 +151,8 @@ Shell ma już edytor (`native/karmazyn_shell/src/editor.rs`, 670 linii): `edit <
 
 **Stan A1 (2026-12-28, gałąź `feat/astra-a1`):** crate `native/karmazyn_astra` (bez zależności, bez `unsafe`): `klawisze` (`Key`, `parse_keys`), `bufor` (`Bufor`: linie, kursor, edycje), `widok` (`Siatka` komórek znak + `Styl`, `Ansi` rysuje tylko zmienione wiersze), `edytor` (`Editor`: klawisz → `Action`, przewijanie, pasek stanu, `siatka()` i `render()`). `karmazyn_shell/src/editor.rs` to już tylko skóra terminala (tryb surowy, pętla odczytu, zapis przez `SaveFn`). Składnia i szukanie — A2.
 
+**Stan A2a (2026-12-28, gałąź `feat/astra-a2`):** moduł `skladnia` (kolory Lua z długimi napisami/komentarzami przez linie, Lisp, `.ksh` — pierwsze słowo linii to polecenie; para nawiasu tylko w kodzie). Edytor dla kodu: margines z numerami, kolory, para nawiasu pod kursorem, auto-wcięcie, ^_ (Ctrl+/) komentarz linii; zawsze: ^F szukaj (bez wielkości liter, z zawinięciem), ^N/F3 następne, ^G idź do linii, ^C anuluje pytanie. Zwykły tekst rysuje się jak przed A2 (te same bajty). Rodzaj: bąbel kodu = Lua, plik w `fs` = rodzaj ze Store, a przy `txt` rozszerzenie z nazwy.
+
 **Crate `karmazyn_astra`:**
 
 - `bufor` — linie, kursor, zaznaczenie, cofnij/ponów,
@@ -178,7 +180,7 @@ F5 w AstraEdit na płycie = `run` / `tool` na bąblu kodu (Lua, Lisp) w tym samy
 | R2 | Radio-Browser (`radio szukaj`, wyniki jako atomy) ✅, ulubione (`radio dodaj <nazwa> w<nr>`) ✅, playlisty M3U/PLS ✅, głośność ✅, servitor `radio` (wznawianie po zerwaniu) ✅; skóra Lua `radio` | R1 | `qemu_audio.ps1 -Radio` z atrapą katalogu (`radio_atrapa.py`: `/json/stations/search`) ✅ |
 | R3 | TLS (decyzja: własny czy obcy) | R1 | osobny plan |
 | A1 | `karmazyn_astra` wydzielony z `editor.rs`, shell używa crate'a ✅ | — | testy `editor.rs` przeniesione (5 + 3 nowe, bajty ANSI bez zmian); `qemu_disk.ps1` (edit: przyrostowe rysowanie bajt w bajt), `qemu_serial`, `qemu_vga` |
-| A2 | Funkcje z AstraEdit 4.7 (szukaj/zamień, składnia, nawiasy, komentarze) | A1 | testy logiki + `qemu_vga.ps1` (zrzut ekranu) |
+| A2 | Funkcje z AstraEdit 4.7: składnia (Lua, Lisp, `.ksh`), numery linii, nawiasy, komentarze, auto-wcięcie, szukaj, idź do linii ✅ (A2a); zamiana, uzupełnianie słów (A2b) | A1 | testy logiki (astra 17) + `qemu_disk.ps1` (kolory i margines w przyrostowym rysowaniu) |
 | A3 | Skóra `astra` w Lua (menu, pliki w `fs`, F5 = `run`) | A2 | `qemu_disk.ps1` (plik przez restart) |
 | G | Grafika: framebuffer/DRM rysuje tę samą siatkę widoku i listę stacji | A2, R2 | osobny plan |
 

@@ -1,9 +1,15 @@
 //! Edytor: bufor + przewijanie + pasek stanu, wynik jako [`Siatka`].
 //! Klawisz → [`Action`]; zapis i wyjście obsługuje wołający (skóra).
+//!
+//! Dla kodu ([`Editor::z_jezykiem`]: Lua, Lisp, `.ksh`): numery linii,
+//! kolory składni, para nawiasu pod kursorem, auto-wcięcie, komentarz linii
+//! (^_ / Ctrl+/). Zawsze: ^F szukaj, ^N / F3 następne, ^G idź do linii;
+//! pytanie w dolnym wierszu kończy Enter, anuluje ^C (albo ^Q).
 
 use crate::bufor::Bufor;
 use crate::klawisze::Key;
-use crate::widok::{Ansi, Siatka, Styl};
+use crate::skladnia::{dopasuj, koloruj, Jezyk};
+use crate::widok::{Ansi, Komorka, Siatka, Styl};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -12,8 +18,17 @@ pub enum Action {
     Quit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pytanie {
+    Szukaj,
+    Linia,
+}
+
+const POMOC: &str = "^S zapisz  ^Q wyjdź  ^F szukaj  ^G linia  ^K usuń linię  ^L odśwież";
+
 pub struct Editor {
     bufor: Bufor,
+    jezyk: Jezyk,
     top: usize,
     left: usize,
     rows: usize,
@@ -21,20 +36,35 @@ pub struct Editor {
     title: String,
     quit_armed: bool,
     message: String,
+    /// Pytanie w dolnym wierszu i wpisywana odpowiedź.
+    pytanie: Option<(Pytanie, String)>,
+    szukane: String,
     ansi: Ansi,
 }
 
 impl Editor {
+    /// Zwykły tekst: bez marginesu i kolorów.
     pub fn new(title: &str, text: &str, rows: usize, cols: usize) -> Self {
+        Self::z_jezykiem(title, text, rows, cols, Jezyk::Tekst)
+    }
+
+    pub fn z_jezykiem(title: &str, text: &str, rows: usize, cols: usize, jezyk: Jezyk) -> Self {
         Editor {
             bufor: Bufor::new(text),
+            jezyk,
             top: 0,
             left: 0,
             rows: rows.max(3),
             cols: cols.max(10),
             title: title.to_string(),
             quit_armed: false,
-            message: "^S zapisz  ^Q wyjdź  ^K usuń linię  ^L odśwież".into(),
+            message: if jezyk == Jezyk::Tekst {
+                "^S zapisz  ^Q wyjdź  ^K usuń linię  ^L odśwież".into()
+            } else {
+                format!("{POMOC}  ^_ komentarz")
+            },
+            pytanie: None,
+            szukane: String::new(),
             ansi: Ansi::default(),
         }
     }
@@ -66,10 +96,98 @@ impl Editor {
         self.rows - 2
     }
 
+    /// Szerokość marginesu z numerami (0 dla zwykłego tekstu).
+    fn margines(&self) -> usize {
+        if self.jezyk == Jezyk::Tekst {
+            0
+        } else {
+            self.bufor.liczba_linii().to_string().len() + 1
+        }
+    }
+
+    fn tekst_cols(&self) -> usize {
+        self.cols.saturating_sub(self.margines()).max(1)
+    }
+
+    fn znajdz(&mut self) {
+        match self.bufor.szukaj(&self.szukane) {
+            Some(((y, x), zawiniete)) => {
+                self.bufor.ustaw_kursor(y, x);
+                self.message = if zawiniete {
+                    format!("„{}” — od początku", self.szukane)
+                } else {
+                    format!("„{}”", self.szukane)
+                };
+            }
+            None => self.message = format!("Nie znaleziono: {}", self.szukane),
+        }
+    }
+
+    fn komentuj(&mut self) {
+        let Some(znak) = self.jezyk.komentarz() else {
+            self.message = "Zwykły tekst nie ma komentarzy".into();
+            return;
+        };
+        let (y, _) = self.bufor.kursor();
+        let l: Vec<char> = self.bufor.linia(y).unwrap_or_default().to_vec();
+        let wciecie = l.iter().take_while(|c| c.is_whitespace()).count();
+        let reszta: String = l[wciecie..].iter().collect();
+        let goly = znak.trim_end();
+        if reszta.starts_with(znak) {
+            self.bufor.usun_w(y, wciecie, znak.chars().count());
+        } else if reszta.starts_with(goly) {
+            self.bufor.usun_w(y, wciecie, goly.chars().count());
+        } else {
+            self.bufor.wstaw_w(y, wciecie, znak);
+        }
+    }
+
+    /// Klawisz, gdy w dolnym wierszu jest pytanie.
+    fn odpowiedz(&mut self, key: Key) {
+        let Some((rodzaj, mut t)) = self.pytanie.take() else {
+            return;
+        };
+        match key {
+            Key::Char(c) if t.chars().count() < 200 => t.push(c),
+            Key::Backspace => {
+                t.pop();
+            }
+            Key::Enter => {
+                match rodzaj {
+                    Pytanie::Szukaj => {
+                        if !t.is_empty() {
+                            self.szukane = t;
+                        }
+                        self.znajdz();
+                    }
+                    Pytanie::Linia => match t.trim().parse::<usize>() {
+                        Ok(n) if n >= 1 => {
+                            self.bufor.ustaw_kursor(n - 1, 0);
+                            self.message = format!("Linia {}", self.bufor.kursor().0 + 1);
+                        }
+                        _ => self.message = format!("Zły numer linii: {t}"),
+                    },
+                }
+                return;
+            }
+            Key::Cancel | Key::Quit => {
+                self.message = "Anulowano".into();
+                return;
+            }
+            _ => {}
+        }
+        self.pytanie = Some((rodzaj, t));
+    }
+
     pub fn handle(&mut self, key: Key) -> Action {
         if key != Key::Quit {
             self.quit_armed = false;
         }
+        if self.pytanie.is_some() {
+            self.odpowiedz(key);
+            return Action::None;
+        }
+        let kod = self.jezyk != Jezyk::Tekst;
         let b = &mut self.bufor;
         match key {
             Key::Char(c) => b.wstaw(c),
@@ -78,6 +196,7 @@ impl Editor {
                     b.wstaw(' ');
                 }
             }
+            Key::Enter if kod => b.nowa_linia_z_wcieciem(),
             Key::Enter => b.nowa_linia(),
             Key::Backspace => b.usun_wstecz(),
             Key::Delete => b.usun_naprzod(),
@@ -96,6 +215,11 @@ impl Editor {
                 let h = self.rows - 2;
                 self.bufor.w_dol(h);
             }
+            Key::Find => self.pytanie = Some((Pytanie::Szukaj, String::new())),
+            Key::FindNext if self.szukane.is_empty() => self.pytanie = Some((Pytanie::Szukaj, String::new())),
+            Key::FindNext => self.znajdz(),
+            Key::GotoLine => self.pytanie = Some((Pytanie::Linia, String::new())),
+            Key::Comment => self.komentuj(),
             Key::Save => return Action::Save,
             Key::Quit => {
                 if !self.bufor.zmieniony() || self.quit_armed {
@@ -105,13 +229,14 @@ impl Editor {
                 self.message = "Niezapisane zmiany. ^Q jeszcze raz = wyjdź bez zapisu, ^S = zapisz".into();
             }
             Key::Redraw => self.invalidate(),
-            Key::Ignore => {}
+            Key::Cancel | Key::Ignore => {}
         }
         Action::None
     }
 
     fn scroll(&mut self) {
         let h = self.text_rows();
+        let w = self.tekst_cols();
         let (cy, cx) = self.bufor.kursor();
         if cy < self.top {
             self.top = cy;
@@ -120,22 +245,45 @@ impl Editor {
         }
         if cx < self.left {
             self.left = cx;
-        } else if cx >= self.left + self.cols {
-            self.left = cx + 1 - self.cols;
+        } else if cx >= self.left + w {
+            self.left = cx + 1 - w;
         }
     }
 
-    /// Ekran jako siatka: tekst, pasek stanu (odwrócony), komunikat. Przewija
-    /// do kursora. To samo dostaje konsola i (później) okno graficzne.
+    /// Ekran jako siatka: margines z numerami (kod), tekst w kolorach
+    /// składni, pasek stanu (odwrócony), komunikat albo pytanie. Przewija do
+    /// kursora. To samo dostaje konsola i (później) okno graficzne.
     pub fn siatka(&mut self) -> Siatka {
         self.scroll();
+        let m = self.margines();
+        let w = self.tekst_cols();
+        let style = koloruj(self.bufor.linie(), self.jezyk);
+        let mut style = style;
+        if self.jezyk != Jezyk::Tekst {
+            if let Some(para) = dopasuj(self.bufor.linie(), &style, self.bufor.kursor()) {
+                for (y, x) in para {
+                    style[y][x] = Styl::Para;
+                }
+            }
+        }
         let mut wiersze = Vec::with_capacity(self.rows);
         for r in 0..self.text_rows() {
-            let w = match self.bufor.linia(self.top + r) {
-                Some(line) => Siatka::wiersz(line.iter().copied().skip(self.left).take(self.cols), Styl::Zwykly),
+            let n = self.top + r;
+            let wiersz = match self.bufor.linia(n) {
+                Some(line) => {
+                    let mut wiersz = if m > 0 { Siatka::wiersz(format!("{:>1$} ", n + 1, m - 1).chars(), Styl::Numer) } else { Vec::new() };
+                    wiersz.extend(
+                        line.iter()
+                            .zip(style[n].iter())
+                            .skip(self.left)
+                            .take(w)
+                            .map(|(&znak, &styl)| Komorka { znak, styl }),
+                    );
+                    wiersz
+                }
                 None => Siatka::wiersz("~".chars(), Styl::Zwykly),
             };
-            wiersze.push(w);
+            wiersze.push(wiersz);
         }
         let (cy, cx) = self.bufor.kursor();
         let status = format!(
@@ -149,8 +297,23 @@ impl Editor {
         let status: String = status.chars().take(self.cols).collect();
         let pad = self.cols.saturating_sub(status.chars().count());
         wiersze.push(Siatka::wiersz(status.chars().chain(std::iter::repeat_n(' ', pad)), Styl::Odwrocony));
-        wiersze.push(Siatka::wiersz(self.message.chars().take(self.cols), Styl::Zwykly));
-        Siatka { wiersze, kursor: (cy - self.top, cx - self.left) }
+        let kursor = match &self.pytanie {
+            Some((rodzaj, t)) => {
+                let p = match rodzaj {
+                    Pytanie::Szukaj => format!("Szukaj (^C anuluj): {t}"),
+                    Pytanie::Linia => format!("Idź do linii: {t}"),
+                };
+                let p: String = p.chars().take(self.cols).collect();
+                let k = p.chars().count().min(self.cols - 1);
+                wiersze.push(Siatka::wiersz(p.chars(), Styl::Zwykly));
+                (self.rows - 1, k)
+            }
+            None => {
+                wiersze.push(Siatka::wiersz(self.message.chars().take(self.cols), Styl::Zwykly));
+                (cy - self.top, m + cx - self.left)
+            }
+        };
+        Siatka { wiersze, kursor }
     }
 
     /// Siatka jako ANSI, tylko zmienione wiersze (patrz [`Ansi`]).
@@ -169,6 +332,7 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::klawisze::parse_keys;
+    use crate::skladnia::Jezyk;
 
     fn feed(ed: &mut Editor, bytes: &[u8]) -> Vec<Action> {
         let mut pending = Vec::new();
@@ -265,4 +429,67 @@ mod tests {
         assert_eq!(feed(&mut ed, b"\x0c"), vec![Action::None]);
         assert!(ed.render().len() > 600);
     }
+
+    #[test]
+    fn kod_margines_kolory_para() {
+        let mut ed = Editor::z_jezykiem("bin/x", "local t = f(1)\nreturn t", 6, 40, Jezyk::Lua);
+        let r = ed.render();
+        // margines z numerem, słowo kluczowe, liczba
+        assert!(r.contains("\x1b[1;1H\x1b[34m1 \x1b[0m\x1b[1;33mlocal\x1b[0m t = f(\x1b[35m1\x1b[0m)\x1b[K"), "{r:?}");
+        assert!(r.ends_with("\x1b[1;3H\x1b[?25h"), "kursor za marginesem: {r:?}");
+        // kursor na `(`: oba nawiasy podświetlone
+        feed(&mut ed, b"\x1b[F\x1b[D\x1b[D\x1b[D");
+        let r = ed.render();
+        assert!(r.contains("f\x1b[1;7m(\x1b[0m\x1b[35m1\x1b[0m\x1b[1;7m)\x1b[0m"), "{r:?}");
+    }
+
+    #[test]
+    fn komentarz_i_wciecie() {
+        let mut ed = Editor::z_jezykiem("bin/x", "  if x then", 6, 40, Jezyk::Lua);
+        feed(&mut ed, b"\x1f");
+        assert_eq!(ed.text(), "  -- if x then");
+        feed(&mut ed, b"\x1f");
+        assert_eq!(ed.text(), "  if x then");
+        // Enter na końcu: wcięcie poprzedniej linii
+        feed(&mut ed, b"\x1b[Fy = 1");
+        assert_eq!(ed.text(), "  if x theny = 1");
+        feed(&mut ed, b"\x1b[F\rz");
+        assert_eq!(ed.text(), "  if x theny = 1\n  z");
+        // zwykły tekst: bez wcięcia i bez komentarzy
+        let mut t = Editor::new("n", "  a", 6, 40);
+        feed(&mut t, b"\x1b[F\rb\x1f");
+        assert_eq!(t.text(), "  a\nb");
+    }
+
+    #[test]
+    fn szukaj_i_linia_w_pytaniu() {
+        let tekst: Vec<String> = (1..=20).map(|n| format!("wiersz {n}")).collect();
+        let mut ed = Editor::new("n", &tekst.join("\n"), 8, 40);
+        // ^F, wpisz, Enter: kursor na trafieniu
+        feed(&mut ed, b"\x06rsz 1");
+        let r = ed.render();
+        assert!(r.contains("Szukaj (^C anuluj): rsz 1"), "{r:?}");
+        feed(&mut ed, b"\r");
+        assert_eq!(ed.cursor(), (0, 3), "wiersz 1 (za kursorem)");
+        // ^N: następne (wiersz 10, 11), potem zawinięcie
+        feed(&mut ed, b"\x0e");
+        assert_eq!(ed.cursor(), (9, 3));
+        feed(&mut ed, b"\x0e");
+        assert_eq!(ed.cursor(), (10, 3));
+        for _ in 0..9 {
+            feed(&mut ed, b"\x0e");
+        }
+        assert_eq!(ed.cursor(), (0, 3), "zawinięte: wiersz 1");
+        // ^G 15 Enter
+        feed(&mut ed, b"\x0715\r");
+        assert_eq!(ed.cursor(), (14, 0));
+        // ^C anuluje, tekst bez zmian
+        feed(&mut ed, b"\x07ab\x03");
+        assert_eq!(ed.cursor(), (14, 0));
+        assert!(!ed.is_dirty());
+        // ^F bez trafienia
+        feed(&mut ed, b"\x06zzz\r");
+        assert!(ed.render().contains("Nie znaleziono: zzz"));
+    }
 }
+

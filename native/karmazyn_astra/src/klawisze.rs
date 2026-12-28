@@ -23,6 +23,16 @@ pub enum Key {
     Quit,
     KillLine,
     Redraw,
+    /// ^F: szukaj.
+    Find,
+    /// ^N albo F3: następne wystąpienie.
+    FindNext,
+    /// ^G: idź do linii.
+    GotoLine,
+    /// ^_ (Ctrl+/ w większości terminali): komentarz linii.
+    Comment,
+    /// ^C: anuluj pytanie w pasku.
+    Cancel,
     Ignore,
 }
 
@@ -60,6 +70,7 @@ pub fn parse_keys(chunk: &[u8], pending: &mut Vec<u8>) -> Vec<Key> {
                 }
                 let params = std::str::from_utf8(&rest[1..j]).unwrap_or("");
                 let key = match (rest[j], params) {
+                    (b'R', "") if rest[0] == b'O' => Key::FindNext,
                     (b'A', _) => Key::Up,
                     (b'B', _) => Key::Down,
                     (b'C', _) => Key::Right,
@@ -106,6 +117,16 @@ pub fn parse_keys(chunk: &[u8], pending: &mut Vec<u8>) -> Vec<Key> {
             }
             0x0b => {
                 keys.push(Key::KillLine);
+                i += 1;
+            }
+            0x06 | 0x0e | 0x07 | 0x1f | 0x03 => {
+                keys.push(match b {
+                    0x06 => Key::Find,
+                    0x0e => Key::FindNext,
+                    0x07 => Key::GotoLine,
+                    0x1f => Key::Comment,
+                    _ => Key::Cancel,
+                });
                 i += 1;
             }
             0x00..=0x1f => {
@@ -160,5 +181,9 @@ mod tests {
         assert_eq!(parse_keys(b"\x85\x1b[", &mut p), vec![Key::Char('ą')]);
         assert_eq!(parse_keys(b"B", &mut p), vec![Key::Down]);
         assert!(p.is_empty());
+        assert_eq!(
+            parse_keys(b"\x06\x0e\x1bOR\x07\x1f\x03", &mut p),
+            vec![Key::Find, Key::FindNext, Key::FindNext, Key::GotoLine, Key::Comment, Key::Cancel]
+        );
     }
 }

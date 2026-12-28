@@ -12,7 +12,7 @@
 // Na hoście bez Linuksa pętla terminala jest wyłączona.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
-use karmazyn_astra::{parse_keys, Action, Editor};
+use karmazyn_astra::{parse_keys, Action, Editor, Jezyk};
 
 /// Wynik zapisu podany przez wywołującego: komunikat do paska albo błąd.
 pub type SaveFn<'a> = dyn FnMut(&str) -> Result<String, String> + 'a;
@@ -110,11 +110,17 @@ mod term {
 
 /// Pętla edytora na terminalu. `save` dostaje cały tekst.
 #[cfg(target_os = "linux")]
-pub fn run(title: &str, text: &str, save: &mut SaveFn) -> Result<(), String> {
+/// `rodzaj`: `lua`, `lisp`, `ksh` albo inny (zwykły tekst) — kolory i komentarze.
+pub fn run(title: &str, text: &str, rodzaj: &str, save: &mut SaveFn) -> Result<(), String> {
     use std::io::Write;
     let _raw = term::Raw::enter().map_err(|e| format!("edit: terminal: {e}"))?;
     let (rows, cols) = term::size();
-    let mut ed = Editor::new(title, text, rows, cols);
+    // rodzaj z Store (`lua`), a gdy nic nie mówi (`txt`) — rozszerzenie z tytułu (`.ksh`)
+    let jezyk = match Jezyk::z_rodzaju(rodzaj) {
+        Jezyk::Tekst => Jezyk::z_rodzaju(title),
+        j => j,
+    };
+    let mut ed = Editor::z_jezykiem(title, text, rows, cols, jezyk);
     let mut out = std::io::stdout();
     let mut pending = Vec::new();
     let mut buf = [0u8; 256];
@@ -141,6 +147,6 @@ pub fn run(title: &str, text: &str, save: &mut SaveFn) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn run(_title: &str, _text: &str, _save: &mut SaveFn) -> Result<(), String> {
+pub fn run(_title: &str, _text: &str, _rodzaj: &str, _save: &mut SaveFn) -> Result<(), String> {
     Err("edit: edytor z kursorem działa na Linuksie (płyta); tu użyj tool nano".into())
 }

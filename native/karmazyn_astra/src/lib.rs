@@ -5,7 +5,9 @@
 //! - [`bufor`] — linie, kursor, edycje,
 //! - [`widok`] — ekran jako siatka komórek (znak, styl) i jej rysowanie ANSI;
 //!   szew do grafiki: okno narysuje tę samą siatkę,
-//! - [`edytor`] — [`Editor`]: klawisz → [`Action`], przewijanie, pasek stanu.
+//! - [`skladnia`] — kolory Lua, Lisp, `.ksh` i pary nawiasów (A2),
+//! - [`edytor`] — [`Editor`]: klawisz → [`Action`], przewijanie, pasek stanu,
+//!   numery linii, auto-wcięcie, komentarz linii, szukanie, skok do linii.
 //!
 //! Terminal (tryb surowy, pętla odczytu) i zapis do bąbla zostają u skóry
 //! (`karmazyn_shell::editor`). Bez `unsafe`, bez obcych crate'ów.
@@ -17,4 +19,6 @@ pub mod widok;
 
 pub use edytor::{Action, Editor};
 pub use klawisze::{parse_keys, Key};
+pub use skladnia::Jezyk;
 pub use widok::{Komorka, Siatka, Styl};
+pub mod skladnia;

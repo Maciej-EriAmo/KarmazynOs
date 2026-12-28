@@ -79,6 +79,10 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 **A1 AstraEdit** (gałąź `feat/astra-a1`, na `feat/radio-domyslne`): crate `native/karmazyn_astra` (klawisze, bufor, widok jako siatka komórek — szew do grafiki, edytor); `editor.rs` w shellu = skóra terminala. Testy przeniesione, wyjście ANSI bajt w bajt (bramka `qemu_disk` sprawdza przyrostowe rysowanie `edit`). Zielone: astra 8, shell 63, `qemu_disk`, `qemu_serial`, `qemu_vga` (zrzut obejrzany). CI: `cargo test` astra. Skóra Lua `radio` (R2) czeka na decyzję o prymitywach z argumentami (polityka §5 pkt 5).
 
+Stos #147–#153 połączony z `main` 2026-12-28 (CI zielone na każdym).
+
+**A2a AstraEdit** (gałąź `feat/astra-a2`): składnia Lua/Lisp/`.ksh`, numery linii, para nawiasu, auto-wcięcie, komentarz linii (^_), ^F/^N/F3 szukaj, ^G linia. Zielone: astra 17, shell 63, `qemu_disk` (regex przyrostowego rysowania z kolorami), `qemu_serial`, `qemu_vga`. Uwaga: PowerShell 7 wycina SGR z przekierowanego wyjścia — w logu bramki nie widać kolorów, a regex bramki działa na surowym tekście z serialu. Dalej A2b: zamiana, uzupełnianie słów.
+
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 
 Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).

@@ -212,7 +212,8 @@ $checks = [ordered]@{
     # echo terminala może wstawić pustą linię przed pierwszym "> "
     'nano bufor przed >'   = $one -match '===== razy =====\s+Komendy:[^\n]*\n\s*> '
     'edit zamknięty'       = $one -match 'edit: zamknięto kursor'
-    'edit rysuje przyrost' = $one -match '\x1b\[1;1Hreturn a\x1b\[K\x1b\[23;1H\x1b\[7m[^\x1b]*L1:9'
+    # bąbel kodu = Lua (A2): margines z numerem i kolory; nadal tylko linia 1 i pasek stanu
+    'edit rysuje przyrost' = $one -match '\x1b\[1;1H\x1b\[34m1 \x1b\[0m\x1b\[1;33mreturn\x1b\[0m a\x1b\[K\x1b\[23;1H\x1b\[7m[^\x1b]*L1:9'
     'edit treść'           =$one -match "local a = \.\.\.\r?\nreturn a\.\.' kursor'"
     'restore'              = ($two -match "disk — /dev/vda ext4 → /data, klucz odblokowany, świat /data/cynober/worlds/karmazyn\.kafd atoms=(\d+)") -and ([int]$Matches[1] -gt $atoms)
     'atom'                 = ($two -match 's=trwaly e=hej') -and ($one -match 'bound x → \d+ in bubble')
