@@ -56,8 +56,13 @@ impl Wynik {
     }
 
     pub fn linia(&self, nr: usize) -> String {
-        let br = if self.bitrate > 0 { format!(" {} kb/s", self.bitrate) } else { String::new() };
-        format!("w{nr}. {} [{} {}{br}]  {}", self.nazwa, self.kraj, self.kodek, self.adres)
+        let br = if self.bitrate > 0 { format!("{} kb/s", self.bitrate) } else { String::new() };
+        let opis: Vec<&str> = [self.kraj.as_str(), self.kodek.as_str(), br.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        let opis = if opis.is_empty() { String::new() } else { format!(" [{}]", opis.join(" ")) };
+        format!("w{nr}. {}{opis}  {}", self.nazwa, self.adres)
     }
 }
 

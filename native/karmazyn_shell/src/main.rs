@@ -21,6 +21,7 @@ mod dhcp;
 mod dns;
 mod net;
 mod radio;
+mod radio_baza;
 mod radio_katalog;
 mod security;
 mod servitor;
@@ -2339,6 +2340,8 @@ fn print_help() {
   radio graj <nr|nazwa|url>     strumień MP3 (HTTP/ICY) gra w tle; radio stop · radio stan (tytuł ICY)
   radio szukaj <tekst>          katalog Radio-Browser (MP3 po http): wyniki w1… — radio graj w1,
                                 radio dodaj <nazwa> w1; radio wyniki; radio katalog [host[:port]|-]
+  radio domyslne                stacje domyślne z Karmin_DB (wspólne dla płyt) jako w1…
+  radio udostepnij <nr|nazwa>   stacja do listy domyślnej w Karmin_DB; radio baza [świat|-]
   radio wznow                   gra ostatni zamiar (atom graj); po zerwaniu wznawia servitor radio
   radio glosnosc [0-100|+N|-N]  głośność (atom w radio:ustawienia; grające radio czyta go co 20 ms); m3u/pls
                                 rozwija radio graj samo

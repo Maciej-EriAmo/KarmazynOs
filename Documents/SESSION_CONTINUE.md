@@ -75,6 +75,8 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 **Servitor `radio`** (gałąź `feat/radio-servitor`, na `feat/radio-r2`): zamiar = atom `graj` w `radio:ustawienia`, wznawianie po zerwaniu przez T (`karmazyn.radio.wznow()`, ziarno `lua_bin/radio.lua`), odstęp 0–60 s, do 10 prób, `radio wznow`. `App::dzwiek` jest `Rc`, bo prymityw podmienia uchwyt. Przy końcu urwanego strumienia virtio-snd daje `DRAIN: I/O error` (niedopełnienie) — powodem wznowienia jest koniec źródła, nie ten błąd. Zielone: `qemu_audio -Radio` (wznowione po ok. 5 s), `qemu_audio`, `qemu_disk`, `qemu_serial`, `qemu_net`, `qemu_net -Dhcp`; shell 65.
 
+**Stacje domyślne w Karmin_DB** (decyzja użytkownika 2026-12-28; gałąź `feat/radio-domyslne`, na `feat/radio-servitor`): bąble `radio_<nazwa>` (`typ = "radio_stacja"`) w świecie `karmin_radio`; `radio domyslne` → `radio:wyniki`, `radio udostepnij`, `radio baza`. Na hoście z żywym `cynober_server.py` i na płycie (`qemu_net.ps1`) PASS; `qemu_serial`, `qemu_audio -Radio` PASS; shell 68. Do zrobienia poza repo: zasiać trzy stacje Radiozaura w produkcyjnym Karmin_DB (lista w planie §6 pkt 3).
+
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 
 Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).

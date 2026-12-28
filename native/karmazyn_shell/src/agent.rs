@@ -69,14 +69,14 @@ fn write_binding(store: &Store, bid: BubbleId, name: &str, e: &str, text: &str) 
 
 // ── KarminQL ─────────────────────────────────────────────────────────────────
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace(['\n', '\r'], " ")
 }
 
 /// Odwrotność `esc`: KarminQL zostawia `\"` i `\\` w zapisanej wartości dosłownie.
-fn unesc(s: &str) -> String {
+pub(crate) fn unesc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut it = s.chars();
     while let Some(c) = it.next() {

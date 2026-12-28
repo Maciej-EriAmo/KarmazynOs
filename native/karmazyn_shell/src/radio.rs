@@ -24,6 +24,8 @@
 //!
 //! `radio graj` czeka na połączenie i pierwszą ramkę (do ok. 15 s), potem
 //! gra w tle; konsola odpowiada. Katalog: `radio szukaj` (`radio_katalog.rs`).
+//! Stacje domyślne, wspólne dla płyt: Karmin_DB (`radio domyslne`,
+//! `radio udostepnij`, `radio_baza.rs`).
 //!
 //! **Servitor `radio`** (ziarno `lua_bin/radio.lua`): zamiar „ma grać” to
 //! atom `graj` w `radio:ustawienia` (stacja, adres, liczba prób, termin
@@ -444,6 +446,24 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
             Some(k) => graj(app, k),
             None => Err("usage: radio graj <nr|nazwa|w<nr>|http://…>".into()),
         },
+        "domyslne" | "domyślne" => polacz_db(app).and_then(|_| {
+            crate::radio_baza::domyslne(&app.store, &app.db).map(|(v, pominiete, swiat)| {
+                for (i, w) in v.iter().enumerate() {
+                    println!("{}", w.linia(i + 1));
+                }
+                let pom = if pominiete > 0 { format!(", pominięte {pominiete} (bez adresu http://)") } else { String::new() };
+                format!("{} stacji domyślnych z Karmin_DB {swiat}{pom} — radio graj w<nr> · radio dodaj <nazwa> w<nr>", v.len())
+            })
+        }),
+        "udostepnij" | "udostępnij" => match parts.get(2) {
+            Some(k) => polacz_db(app).and_then(|_| crate::radio_baza::udostepnij(&app.store, &app.db, k)),
+            None => Err("usage: radio udostepnij <nr|nazwa>".into()),
+        },
+        "baza" => match parts.get(2).copied() {
+            None => Ok(format!("baza: Karmin_DB świat {}", crate::radio_baza::swiat(&app.store))),
+            Some("-") => crate::radio_baza::ustaw_swiat(&app.store, None).map(|s| format!("baza: {s}")),
+            Some(s) => crate::radio_baza::ustaw_swiat(&app.store, Some(s)).map(|s| format!("baza: {s}")),
+        },
         "wznow" | "wznów" => match zamiar(&app.store) {
             Some(z) => graj_zamiar(app, &z.stacja, &z.adres),
             None => Err("nic do wznowienia (radio graj …)".into()),
@@ -464,7 +484,7 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
             // grające radio czyta atom samo, co porcję
             Some(a) => ustaw_glosnosc(&app.store, a).map(|p| format!("głośność {p}")),
         },
-        _ => Err("usage: radio [lista] | radio szukaj <tekst> | radio wyniki | radio dodaj <nazwa> <url|w<nr>> | radio usun <nr|nazwa> | radio graj <nr|nazwa|w<nr>|url> | radio stop | radio stan | radio glosnosc [0-100|+N|-N] | radio katalog [host[:port]|-]".into()),
+        _ => Err("usage: radio [lista] | radio domyslne | radio udostepnij <nr|nazwa> | radio baza [świat|-] | radio szukaj <tekst> | radio wyniki | radio dodaj <nazwa> <url|w<nr>> | radio usun <nr|nazwa> | radio graj <nr|nazwa|w<nr>|url> | radio stop | radio stan | radio glosnosc [0-100|+N|-N] | radio katalog [host[:port]|-]".into()),
     };
     match res {
         Ok(l) => {
@@ -475,6 +495,19 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
             println!("radio: {e}");
             crate::Outcome::Err
         }
+    }
+}
+
+/// Tunel do Karmin_DB: otwarty albo z `KARMAZYN_DB` (jak `db <zapytanie>`).
+fn polacz_db(app: &crate::App) -> Result<(), String> {
+    if app.db.borrow().is_some() {
+        return Ok(());
+    }
+    let cel = std::env::var("KARMAZYN_DB")
+        .map_err(|_| "brak połączenia z Karmin_DB (db connect <host> [port] albo KARMAZYN_DB)".to_string())?;
+    match crate::db_connect(app, &cel, None) {
+        crate::Outcome::Ok => Ok(()),
+        _ => Err(format!("Karmin_DB {cel}: brak połączenia")),
     }
 }
 
