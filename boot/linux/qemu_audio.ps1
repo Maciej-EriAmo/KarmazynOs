@@ -15,7 +15,9 @@
 # (radio_atrapa.py: 302 → strumień MP3 z ICY, ton 440 Hz z
 # native/karmazyn_radio/tests/dane/ton440.mp3 w pętli). Na serialu:
 # net dns serwer · radio dodaj atrapa http://radio.test:<port>/stacja · radio
-# · radio graj atrapa · lua (konsola odpowiada) · radio stan (tytuł ICY) ·
+# katalog radio.test:<port> · radio szukaj ton (katalog jak Radio-Browser: 1
+# wynik, 2 pominięte) · radio dodaj ton w1 · radio · radio graj w1 · lua
+# (konsola odpowiada) · radio stan (tytuł ICY) ·
 # radio stop · https (odmowa: TLS) · 404 · lua. Nagranie: ton 440 +-10 Hz,
 # łącznie >= 3 s. Wynik QEMU_AUDIO_RADIO_OK.
 #
@@ -187,8 +189,11 @@ if ($Radio) {
     $stepsR = @(
         @{ expect = 'k\$ '; send = "net dns serwer 10.0.2.2:$dnsPort" },
         @{ expect = 'net dns serwer: '; send = "radio dodaj atrapa http://radio.test:$httpPort/stacja" },
-        @{ expect = 'radio: atrapa = '; send = "radio" },
-        @{ expect = '1\. atrapa'; send = "radio graj atrapa" },
+        @{ expect = 'radio: atrapa = '; send = "radio katalog radio.test:$httpPort" },
+        @{ expect = 'radio: katalog: '; send = "radio szukaj ton" },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio dodaj ton w1" },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio" },
+        @{ expect = '2\. ton'; send = "radio graj w1" },
         @{ expect = 'radio: [^\r\n]+'; send = "lua return 6*7" },
         @{ expect = '(?m)^42\s*$'; send = "radio stan"; wait = 6 },
         @{ expect = 'radio: [^\r\n]+'; send = "radio stop"; wait = 1 },
@@ -206,11 +211,14 @@ if ($Radio) {
     Write-Host $tR
     $fail = @()
     if ($tR -notmatch "radio: atrapa = http://radio\.test:$httpPort/stacja") { $fail += "stacja nie dodana" }
-    if ($tR -notmatch 'radio: gra atrapa «Atrapa FM» \(44100x\d, 64 kb/s\)') { $fail += "radio nie ruszyło (przekierowanie, ICY, MP3)" }
+    if ($tR -notmatch "w1\. Atrapa Ton \[PL MP3 64 kb/s\]  http://radio\.test:$httpPort/stacja") { $fail += "radio szukaj bez wyniku z katalogu" }
+    if ($tR -notmatch "radio: 1 wyników z radio\.test:$httpPort, pominięte 2") { $fail += "katalog: zła liczba wyników albo pominiętych" }
+    if ($tR -notmatch "radio: ton = http://radio\.test:$httpPort/stacja") { $fail += "radio dodaj w1 nie zapisał stacji" }
+    if ($tR -notmatch 'radio: gra Atrapa Ton «Atrapa FM» \(44100x\d, 64 kb/s\)') { $fail += "radio nie ruszyło (wynik katalogu, przekierowanie, ICY, MP3)" }
     if ($tR -notmatch '(?m)^42\s*$') { $fail += "konsola nie odpowiada, gdy gra radio" }
-    if ($tR -notmatch 'radio: atrapa — tytuł: Ton 440 Hz; gra: \d+ ms') { $fail += "radio stan bez tytułu ICY albo nie gra" }
+    if ($tR -notmatch 'radio: Atrapa Ton — tytuł: Ton 440 Hz; gra: \d+ ms') { $fail += "radio stan bez tytułu ICY albo nie gra" }
     if ($tR -notmatch "http://radio\.test:$httpPort/strumien") { $fail += "brak adresu po przekierowaniu" }
-    if ($tR -notmatch 'radio: atrapa zatrzymane po \d+ ms') { $fail += "radio stop nie zatrzymał" }
+    if ($tR -notmatch 'radio: Atrapa Ton zatrzymane po \d+ ms') { $fail += "radio stop nie zatrzymał" }
     if ($tR -notmatch 'radio: [^\r\n]*https wymaga TLS') { $fail += "https bez czytelnej odmowy" }
     if ($tR -notmatch 'radio: [^\r\n]*/brak: HTTP 404') { $fail += "404 bez czytelnego błędu" }
     if ($tR -notmatch '(?m)^56\s*$') { $fail += "PID 1 nie odpowiada po radiu" }
