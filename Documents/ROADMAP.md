@@ -1,6 +1,6 @@
 # Mapa drogowa — KarmazynOs (płyta)
 
-**Stan:** 2026-12-17 · `main` @ `2d7ece3` · **Kolejka sesji i szczegóły:** [`SESSION_CONTINUE.md`](SESSION_CONTINUE.md) · **Kanon:** [`KANON.md`](KANON.md) · **Bezpieczeństwo:** [`SECURITY_POLICY.md`](SECURITY_POLICY.md)
+**Stan:** 2026-12-28 · `main` @ `2993c2f` · **Kolejka sesji i szczegóły:** [`SESSION_CONTINUE.md`](SESSION_CONTINUE.md) · **Kanon:** [`KANON.md`](KANON.md) · **Bezpieczeństwo:** [`SECURITY_POLICY.md`](SECURITY_POLICY.md)
 
 Jedna strona kierunku: co dalej, w jakiej kolejności, od czego zależy i jaka bramka zamyka etap. Szczegóły są w planach, do których odsyła. Etap jest zamknięty dopiero z zieloną bramką (KANON §9).
 
@@ -8,7 +8,7 @@ Jedna strona kierunku: co dalej, w jakiej kolejności, od czego zależy i jaka b
 
 ## Gdzie jesteśmy
 
-Płyta `out/KarmazynOS.iso` startuje jądro Linuksa jako nośnik, a PID 1 to `karmazyn_shell` ze Store (T×reach). Świat KAFD jest szyfrowany na dysku, a klucz chroni hasło. Karmin_DB jest dostępny przez Cynober-Secure-1.3. Agent Karmin_Ae ma podpisane odpowiedzi. Sieć ma adres statyczny albo DHCP z odnowieniem przez servitor. Działa polityka bezpieczeństwa z trybem ścisłym. Wszystkie bramki QEMU są zielone.
+Płyta `out/KarmazynOS.iso` startuje jądro Linuksa jako nośnik, a PID 1 to `karmazyn_shell` ze Store (T×reach). Świat KAFD jest szyfrowany na dysku, a klucz chroni hasło. Karmin_DB jest dostępny przez Cynober-Secure-1.3. Agent Karmin_Ae ma podpisane odpowiedzi. Sieć ma adres statyczny albo DHCP z odnowieniem przez servitor. Działa polityka bezpieczeństwa z trybem ścisłym. PID 1 rozwiązuje nazwy (DNS). Płyta gra radio internetowe (HTTP/ICY, własny MP3, katalog Radio-Browser, stacje domyślne z Karmin_DB, wznawianie przez servitor), a edytor `edit` jest crate'em AstraEdit z kolorami składni (PR #154). Wszystkie bramki QEMU są zielone.
 
 ---
 
@@ -29,7 +29,7 @@ Płyta `out/KarmazynOS.iso` startuje jądro Linuksa jako nośnik, a PID 1 to `ka
 | N2 | **Python czyta dziennik świata** (`.kafs` w DBase `load_documents`). Bez tego zmiany zrobione po ostatnim `sync` są niewidoczne dla Pythona | — | `cross_check.py`, testy DBase | `SESSION_CONTINUE.md` pkt 4 |
 | N3 | **Bramki zgodności w CI:** `cross_check.py` i `live_check.py` z checkoutem DBase | dostęp CI do DBase | `gate.yml` | `SESSION_CONTINUE.md` pkt 6 |
 | N4 | **Media z `k$`.** Polecenia `db put` / `db get` dla atomów. Najpierw trzeba ustalić źródło i cel w pojęciach Karmazyna | — | `qemu_net.ps1` z put/get | `SESSION_CONTINUE.md` pkt 3 |
-| N5 | **Radiozaur i AstraEdit jako ministrowie.** Dźwięk na atomach (ramka PCM = atom) ✅ D1; wyjście ALSA na płycie ✅ D2; atom 1 s, gra w tle, świat tylko z osiągalnych ✅ D3; własny dekoder MP3 (MPEG-1/2/2.5) ✅ D4; radio HTTP/ICY (`radio graj`) ✅ R1; dalej R2 (servitor, skóra Lua, Radio-Browser), edytor `karmazyn_astra` z `editor.rs` | DNS ✅ | `cargo test` crate'ów, `qemu_audio.ps1`, `qemu_audio.ps1 -Radio` | [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) |
+| N5 | **Radiozaur i AstraEdit jako ministrowie.** Dźwięk na atomach (ramka PCM = atom) ✅ D1; wyjście ALSA na płycie ✅ D2; atom 1 s, gra w tle, świat tylko z osiągalnych ✅ D3; własny dekoder MP3 (MPEG-1/2/2.5) ✅ D4; radio HTTP/ICY ✅ R1; R2: Radio-Browser, playlisty, głośność, servitor `radio`, stacje domyślne z Karmin_DB ✅ — zostały skóra Lua (decyzja o prymitywach z argumentami) i kliknięcia katalogu; edytor: A1 crate `karmazyn_astra` ✅, A2a składnia/szukanie (PR #154), dalej A2b, A3; R3 TLS — decyzja | DNS ✅ | `cargo test` crate'ów, `qemu_audio.ps1`, `qemu_audio.ps1 -Radio` | [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) |
 
 ## Później — duże etapy
 

@@ -1386,7 +1386,8 @@ fn edit_file(app: &App, parts: &[&str]) -> Outcome {
             None => format!("Zapisano {target}{disk}"),
         })
     };
-    match editor::run(target, &text, &mut save) {
+    // bąbel kodu to źródło Lua (`check_syntax` przy zapisie)
+    match editor::run(target, &text, "lua", &mut save) {
         Ok(()) => {
             println!("edit: zamknięto {target}");
             Outcome::Ok
@@ -1438,7 +1439,7 @@ fn edit_program(app: &App, dir: &str, file: &str) -> Outcome {
             None => format!("Zapisano {title}{disk}{mirrored}"),
         })
     };
-    match editor::run(&title, &text, &mut save) {
+    match editor::run(&title, &text, &kind, &mut save) {
         Ok(()) => {
             println!("edit: zamknięto {title}");
             Outcome::Ok

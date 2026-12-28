@@ -2,13 +2,39 @@
 //! konsola rysuje siatkę sekwencjami ANSI ([`Ansi`]), a okno graficzne
 //! (krok G planu) narysuje tę samą siatkę bez zmian w logice edytora.
 
-/// Wygląd komórki. Kolory składni dojdą w A2.
+/// Wygląd komórki.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Styl {
     #[default]
     Zwykly,
     /// Odwrócone kolory (pasek stanu).
     Odwrocony,
+    /// Słowo kluczowe (Lua, Lisp) albo polecenie (`.ksh`).
+    Slowo,
+    /// Napis.
+    Tekst,
+    Komentarz,
+    Liczba,
+    /// Numer linii na marginesie.
+    Numer,
+    /// Nawias i jego para pod kursorem.
+    Para,
+}
+
+impl Styl {
+    /// Sekwencja SGR włączająca styl (konsola Linuksa i terminale ANSI).
+    fn sgr(self) -> &'static str {
+        match self {
+            Styl::Zwykly => "\x1b[0m",
+            Styl::Odwrocony => "\x1b[7m",
+            Styl::Slowo => "\x1b[1;33m",
+            Styl::Tekst => "\x1b[32m",
+            Styl::Komentarz => "\x1b[36m",
+            Styl::Liczba => "\x1b[35m",
+            Styl::Numer => "\x1b[34m",
+            Styl::Para => "\x1b[1;7m",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,10 +72,11 @@ fn wiersz_ansi(w: &[Komorka]) -> String {
     let mut styl = Styl::Zwykly;
     for k in w {
         if k.styl != styl {
-            out.push_str(match k.styl {
-                Styl::Odwrocony => "\x1b[7m",
-                Styl::Zwykly => "\x1b[0m",
-            });
+            // z jednego stylu w inny: najpierw zdjęcie poprzedniego
+            if styl != Styl::Zwykly && k.styl != Styl::Zwykly {
+                out.push_str(Styl::Zwykly.sgr());
+            }
+            out.push_str(k.styl.sgr());
             styl = k.styl;
         }
         out.push(k.znak);
@@ -95,5 +122,8 @@ mod tests {
         w.extend(Siatka::wiersz("e".chars(), Styl::Zwykly));
         assert_eq!(wiersz_ansi(&w), "ab\x1b[7mCD\x1b[0me");
         assert_eq!(wiersz_ansi(&Siatka::wiersz("X".chars(), Styl::Odwrocony)), "\x1b[7mX\x1b[0m");
+        let mut w = Siatka::wiersz("1 ".chars(), Styl::Numer);
+        w.extend(Siatka::wiersz("end".chars(), Styl::Slowo));
+        assert_eq!(wiersz_ansi(&w), "\x1b[34m1 \x1b[0m\x1b[1;33mend\x1b[0m");
     }
 }
