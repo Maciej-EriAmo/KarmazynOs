@@ -1,7 +1,7 @@
 # SESSION_CONTINUE — KarmazynOs (kontynuacja)
 
-**Data:** 2026-12-17  
-**Repo Os:** `main` @ **`fef7a95`** (+ commit z tym plikiem)  
+**Data:** 2026-12-28  
+**Repo Os:** `main` @ **`2993c2f`** (stos #147–#153 połączony; otwarty PR #154 — A2a edytora, CI zielone)  
 **DBase:** `master` @ **`87916bd`** (serwer 9.0.0)  
 **Karmin_Ae:** `main` @ **`5200869`** (listener, podpisane odpowiedzi) · **model_Ai_breit:** `master` @ **`ce1f4a0`** (`holon_backend.py`)  
 **Mapa drogowa:** [`ROADMAP.md`](ROADMAP.md)  
@@ -169,6 +169,22 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
 
 ## Do zrobienia w następnej sesji
 
+**Kolejka z 2026-12-28 (najpierw):**
+
+A. **Połączyć PR #154** (A2a edytora: kolory składni, numery linii, nawiasy, ^F/^N/^G, komentarz linii) po przeglądzie — CI zielone, bramki `qemu_disk`/`qemu_serial`/`qemu_vga` PASS. Opcjonalnie dołożyć do `qemu_vga.ps1` zrzut ekranu `edit` z kolorami na konsoli VGA (dziś kolory sprawdza tylko regex w `qemu_disk`).
+
+B. **Decyzja użytkownika → skóra Lua `radio` (ostatni kawałek R2).** Prymitywy hosta są dziś bez argumentów (`karmazyn.net.odnow()`, `karmazyn.radio.wznow()`, polityka §5 pkt 5). Skóra w Lua potrzebuje np. `karmazyn.radio.graj(nazwa)`, `karmazyn.radio.szukaj(tekst)`. Do wyboru: (a) prymitywy z argumentami, walidowanymi w Rust (limit długości, parser stacji), i wpis w polityce; (b) skóra zostaje w Rust (`radio.rs`), Lua tylko woła polecenia shella. Po decyzji: `lua_bin/radio_skora.lua` + bramka.
+
+C. **AstraEdit dalej:** A2b — zamiana (^R), uzupełnianie słów z bufora; A3 — skóra `astra` (menu, pliki w `fs`, F5 = `run`/`tool` na bąblu kodu), szkic zapasowy jako atom w edytowanym bąblu, który stygnie, gdy nikt go nie czyta. Bramki: testy `karmazyn_astra`, `qemu_disk` (plik przez restart).
+
+D. **Radio — reszta:** zgłaszanie kliknięć do Radio-Browser (`/json/url/<uuid>`; trzeba trzymać `stationuuid` w atomie wyniku); R3 TLS (decyzja: własny crate czy obcy — wiele stacji i Radio-Browser woli https); AAC jako drugi dekoder (dużo stacji nadaje AAC+).
+
+E. **Zgodność z KANON — resztki stanu poza Store** (z przeglądu „praca na bąblach”): liczniki `Stan` odtwarzacza w wątku (`zagrane_ms`, `ciepłe` — da się liczyć z atomów `glowica`/`ogon`), `dhcp::SESSION` i `RETRY_AT` (static) → atomy w korzeniu `net`; TTL DNS i `KARMAZYN_DNS` zostają świadomie.
+
+F. **Poza repo:** zasiać trzy stacje Radiozaura w produkcyjnym Karmin_DB (świat `karmin_radio`): RMF FM, Nowy Świat, Polskie Radio 24 — adresy w `RADIOZAUR_ASTRAEDIT.md` §6 pkt 3; z płyty `radio dodaj <nazwa> <adres>` + `radio udostepnij <nazwa>`.
+
+**Kolejka wcześniejsza (dalej aktualna):**
+
 0. **Agent z modelem konwersacyjnym** (szyna działa na mocku i na modelu Most; brakuje modelu, który odpowiada na pytania):
    - na tej maszynie nie ma Ollamy (konfiguracja Holona: `gemma3:4b`) ani kluczy do chmury — zainstalować Ollamę i `ollama pull gemma3:4b` albo podać klucz;
    - z prawdziwym backendem sprawdzić długie odpowiedzi (limit `MAX_TEKST`, nowe linie zamieniane na spacje) i polskie znaki w odpowiedzi (Most dał tylko ASCII);
@@ -176,7 +192,7 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
    - Cynober 1.3: listener łączy się przez `CynoberClient` bez pytania o odcisk — działa jako ten sam węzeł (ten sam `CYNOBER_DATA_HOME` co serwer) albo z `CYNOBER_SERVER_PK` / `server_pk` w profilu;
    - opcjonalnie: wariant bramki `qemu_agent.ps1` z Mostem (listener przez `holon_backend.py --listen`, oczekiwana odpowiedź z CLI — generacja ma stały seed); dziś tylko w scratchpadzie sesji.
 
-1. **Stos sieciowy — reszta faz 1–2** (plan: `Documents/net_stack_plan.md`; `net`, DHCP i odnowienie zrobione 2026-12-17):
+1. **Stos sieciowy — reszta faz 1–2** (plan: `Documents/net_stack_plan.md`; `net`, DHCP i odnowienie zrobione 2026-12-17, DNS 2026-12-28):
    - `net route` — tablica tras przez netlink `RTM_GETROUTE` (na płycie nie ma `/proc`);
    - bramka dla ścieżek bez testu: odnowienie bez odpowiedzi serwera → DISCOVER, odstęp 60 s po nieudanej próbie (slirp zawsze odpowiada — potrzebny serwer DHCP, który milknie);
    - `net status <iface>` filtruje po nazwie (dziś pokazuje wszystkie).
@@ -194,6 +210,10 @@ Szczegół poleceń: [tools_lua.md](tools_lua.md). HSS: [linux_hss_roadmap.md](l
 7. **Obserwatorzy — fundament w substracie** (nie zależy od otwartych pytań): `max_age` w natywnym prawie Store (rozpad po wieku w epokach, niezależny od T; `karmazyn_substrate` + lustro w `karmazyn_slab`, zgodnie z Pythonem, jeśli tam jest) i widok w dół od korzenia `B_u` (drzewo potomków, granica bez wyjścia do rodzica). Bramki: testy substratu, `stage1_verify.ps1`, `stage2_verify.ps1`. Tożsamości, logowanie i tryb nadzwyczajny — po rozstrzygnięciu pytań niżej.
 
 ## Do decyzji
+
+- **Prymitywy hosta z argumentami dla skóry Lua** (radio, później astra) — punkt B kolejki 2026-12-28.
+- **TLS (R3):** własna implementacja czy wyjątek od zasady własnych crate'ów.
+- **Repozytoria Pythona Radiozaur i Astraedit:** zostają jako produkty na hosta czy archiwum, gdy wersje na płycie dogonią funkcje (plan §6 pkt 1).
 
 - **Domyślne DHCP:** czy brak `KARMAZYN_IP` ma znaczyć DHCP (dziś: sieć wyłączona, DHCP tylko z `KARMAZYN_NET=dhcp`).
 - **Tryb ścisły w obrazie:** `KARMAZYN_SECURITY=strict` w `grub.cfg` płyty (polityka zaleca dla płyty używanej naprawdę; dziś opcjonalny, bramki QEMU w trybie zwykłym).
