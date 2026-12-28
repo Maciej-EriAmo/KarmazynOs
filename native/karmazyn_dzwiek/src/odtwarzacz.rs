@@ -7,10 +7,14 @@
 //! ktoś inny, np. zegar PID 1 na płycie; odtwarzacz nie przyspiesza wtedy
 //! świata). Resztą pamięci rządzi prawo Store.
 //!
+//! Głośność ([`Glosnosc`]) działa na wyjściu, porcja po porcji: zmiana
+//! słychać po najwyżej 20 ms, a atomy w Store zostają nietknięte (`cofnij`
+//! gra je w głośności z chwili powtórki).
+//!
 //! Odtwarzacz nie rysuje. Skóra (konsola, Lua, grafika) czyta [`Stan`].
 //! [`Odtwarzacz::graj_w_tle`] gra w osobnym wątku i oddaje [`Gra`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use karmazyn_substrate::Store;
@@ -51,6 +55,48 @@ pub struct Stan {
     pub koniec_zrodla: bool,
 }
 
+/// Głośność 0–100 wspólna dla wątku odtwarzacza i skóry. Krzywa sześcienna
+/// (jak w mpv, którego używał Radiozaur): 50 = ok. −18 dB, 0 = cisza.
+#[derive(Debug, Clone)]
+pub struct Glosnosc(Arc<AtomicU32>);
+
+impl Default for Glosnosc {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(100)))
+    }
+}
+
+impl Glosnosc {
+    pub fn new(procent: u32) -> Self {
+        let g = Self::default();
+        g.ustaw(procent);
+        g
+    }
+
+    pub fn ustaw(&self, procent: u32) {
+        self.0.store(procent.min(100), Ordering::Relaxed);
+    }
+
+    pub fn procent(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Mnożnik amplitudy w 1/65536 (bez liczb zmiennoprzecinkowych w pętli).
+    fn mnoznik(&self) -> i64 {
+        let p = self.procent() as i64;
+        p * p * p * 65_536 / 1_000_000
+    }
+
+    /// Skaluje porcję; przy 100 % zwraca ją bez kopii.
+    pub fn zastosuj<'a>(&self, pcm: &'a [i16]) -> std::borrow::Cow<'a, [i16]> {
+        let m = self.mnoznik();
+        if m >= 65_536 {
+            return std::borrow::Cow::Borrowed(pcm);
+        }
+        std::borrow::Cow::Owned(pcm.iter().map(|&x| ((x as i64 * m) >> 16) as i16).collect())
+    }
+}
+
 pub struct Odtwarzacz {
     store: Store,
     strumien: Strumien,
@@ -59,6 +105,7 @@ pub struct Odtwarzacz {
     ust: Ustawienia,
     stan: Stan,
     stop: Arc<AtomicBool>,
+    glosnosc: Glosnosc,
 }
 
 impl Odtwarzacz {
@@ -81,7 +128,13 @@ impl Odtwarzacz {
             ust,
             stan: Stan::default(),
             stop: Arc::new(AtomicBool::new(false)),
+            glosnosc: Glosnosc::default(),
         })
+    }
+
+    /// Uchwyt głośności (ten sam po `graj_w_tle`, także w [`Gra::glosnosc`]).
+    pub fn glosnosc(&self) -> Glosnosc {
+        self.glosnosc.clone()
     }
 
     pub fn stan(&self) -> Stan {
@@ -127,7 +180,7 @@ impl Odtwarzacz {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            self.wyjscie.zapisz(kawalek)?;
+            self.wyjscie.zapisz(&self.glosnosc.zastosuj(kawalek))?;
             self.stan.zagrane_ms += f.ms(kawalek.len());
         }
         self.stan.zagrane_atomy += 1;
@@ -173,6 +226,7 @@ impl Odtwarzacz {
     /// przenosi próbki do urządzenia.
     pub fn graj_w_tle(self) -> Gra {
         let stop = self.stop.clone();
+        let glosnosc = self.glosnosc.clone();
         let wspolny = Arc::new(Mutex::new(StanGry { stan: self.stan(), wynik: None }));
         let w = wspolny.clone();
         let watek = std::thread::spawn(move || {
@@ -200,7 +254,7 @@ impl Odtwarzacz {
                 g.wynik = Some(wynik.map(|_| ()));
             }
         });
-        Gra { stop, wspolny, watek: Some(watek) }
+        Gra { stop, wspolny, watek: Some(watek), glosnosc }
     }
 }
 
@@ -215,9 +269,15 @@ pub struct Gra {
     stop: Arc<AtomicBool>,
     wspolny: Arc<Mutex<StanGry>>,
     watek: Option<std::thread::JoinHandle<()>>,
+    glosnosc: Glosnosc,
 }
 
 impl Gra {
+    /// Głośność grającego dźwięku (zmiana działa od następnej porcji).
+    pub fn glosnosc(&self) -> &Glosnosc {
+        &self.glosnosc
+    }
+
     pub fn stan(&self) -> Stan {
         self.wspolny.lock().map(|g| g.stan).unwrap_or_default()
     }
@@ -276,6 +336,33 @@ mod tests {
 
     fn wav(f: Format, p: &[i16]) -> Box<Wav> {
         Box::new(Wav::z_bajtow(&crate::wyjscie::wav_bajty(f, p)).unwrap())
+    }
+
+    #[test]
+    fn glosnosc_na_wyjsciu_atomy_bez_zmian() {
+        let g = Glosnosc::default();
+        let p = [1000i16, -32768, 32767];
+        assert!(matches!(g.zastosuj(&p), std::borrow::Cow::Borrowed(_)), "100 % bez kopii");
+        g.ustaw(50);
+        assert_eq!(g.zastosuj(&p).as_ref(), &[125, -4096, 4095], "krzywa sześcienna: 1/8");
+        g.ustaw(0);
+        assert_eq!(g.zastosuj(&p).as_ref(), &[0, 0, 0]);
+        g.ustaw(500);
+        assert_eq!(g.procent(), 100, "przycięte do 100");
+
+        // odtwarzacz: wyjście ściszone, atom w Store ma pełne próbki
+        let f = Format::new(8000, 1).unwrap();
+        let wejscie = vec![8000i16; 8000];
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let store = Store::new(true);
+        let ust = Ustawienia { atomow_na_epoke: 0, ..Ustawienia::default() };
+        let mut o = Odtwarzacz::new(&store, "g", wav(f, &wejscie), Box::new(Wspolna(out.clone())), ust).unwrap();
+        o.glosnosc().ustaw(50);
+        while o.krok().unwrap() {}
+        assert!(out.lock().unwrap().iter().all(|&x| x == 1000));
+        let atom = store.atom_ids().into_iter().find(|a| store.atom_payload(*a).is_some_and(|p| p.len() == 16_000));
+        let payload = store.atom_payload(atom.expect("atom 1 s")).unwrap();
+        assert_eq!(i16::from_le_bytes([payload[0], payload[1]]), 8000);
     }
 
     #[test]

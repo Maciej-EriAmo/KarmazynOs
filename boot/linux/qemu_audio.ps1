@@ -17,9 +17,12 @@
 # net dns serwer · radio dodaj atrapa http://radio.test:<port>/stacja · radio
 # katalog radio.test:<port> · radio szukaj ton (katalog jak Radio-Browser: 1
 # wynik, 2 pominięte) · radio dodaj ton w1 · radio · radio graj w1 · lua
-# (konsola odpowiada) · radio stan (tytuł ICY) ·
+# (konsola odpowiada) · radio stan (tytuł ICY) · radio stop · radio glosnosc 50
+# · radio graj …/lista.pls (PLS: https pominięty, 404, strumień) · radio stan
+# (głośność, playlista) · radio glosnosc +10 (na żywo) ·
 # radio stop · https (odmowa: TLS) · 404 · lua. Nagranie: ton 440 +-10 Hz,
-# łącznie >= 3 s. Wynik QEMU_AUDIO_RADIO_OK.
+# łącznie >= 3 s; szczyt ostatnich 1,5 s (głośność 60) <= 0,35 szczytu
+# pierwszych 2 s (głośność 100; krzywa sześcienna: 0,216). Wynik QEMU_AUDIO_RADIO_OK.
 #
 # Exit 0 = PASS, 1 = FAIL, 2 = brak qemu albo ISO (najpierw scripts\build_linux_shell.ps1).
 param([switch]$Radio)
@@ -134,6 +137,26 @@ function Invoke-Board([string[]]$extra, [object[]]$steps, [string]$doneRegex, [i
 # okna 50 ms lewego kanału, w każdym przejścia przez zero; kolejne głośne
 # okna o podobnej częstotliwości (+-15%) to jeden odcinek, odcinki krótsze
 # niż 2 okna (przejścia) odpadają.
+# Szczyt lewego kanału w pierwszych $s1 s i w ostatnich $s2 s nagrania.
+function Get-Peaks([string]$path, [double]$s1, [double]$s2) {
+    $b = [IO.File]::ReadAllBytes($path)
+    $rate = [BitConverter]::ToInt32($b, 24)
+    $ch = [BitConverter]::ToInt16($b, 22)
+    $frames = [int](($b.Length - 44) / (2 * $ch))
+    $peak = {
+        param($od, $do)
+        $m = 0
+        for ($f = $od; $f -lt $do; $f++) {
+            $v = [Math]::Abs([int][BitConverter]::ToInt16($b, 44 + $f * 2 * $ch))
+            if ($v -gt $m) { $m = $v }
+        }
+        $m
+    }
+    $n1 = [Math]::Min($frames, [int]($rate * $s1))
+    $n2 = [Math]::Max(0, $frames - [int]($rate * $s2))
+    return @{ poczatek = (& $peak 0 $n1); koniec = (& $peak $n2 $frames) }
+}
+
 function Measure-Wav([string]$path) {
     $b = [IO.File]::ReadAllBytes($path)
     if ($b.Length -lt 48) { return @() }
@@ -197,6 +220,11 @@ if ($Radio) {
         @{ expect = 'radio: [^\r\n]+'; send = "lua return 6*7" },
         @{ expect = '(?m)^42\s*$'; send = "radio stan"; wait = 6 },
         @{ expect = 'radio: [^\r\n]+'; send = "radio stop"; wait = 1 },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio glosnosc 50" },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio graj http://radio.test:$httpPort/lista.pls" },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio stan"; wait = 3 },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio glosnosc +10" },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio stop"; wait = 3 },
         @{ expect = 'radio: [^\r\n]+'; send = "radio graj https://radio.test/s" },
         @{ expect = 'radio: [^\r\n]+'; send = "radio graj http://radio.test:$httpPort/brak" },
         @{ expect = 'radio: [^\r\n]+'; send = "lua return 7*8" }
@@ -217,6 +245,10 @@ if ($Radio) {
     if ($tR -notmatch 'radio: gra Atrapa Ton «Atrapa FM» \(44100x\d, 64 kb/s\)') { $fail += "radio nie ruszyło (wynik katalogu, przekierowanie, ICY, MP3)" }
     if ($tR -notmatch '(?m)^42\s*$') { $fail += "konsola nie odpowiada, gdy gra radio" }
     if ($tR -notmatch 'radio: Atrapa Ton — tytuł: Ton 440 Hz; gra: \d+ ms') { $fail += "radio stan bez tytułu ICY albo nie gra" }
+    if ($tR -notmatch 'radio: głośność 50') { $fail += "radio glosnosc 50 bez odpowiedzi" }
+    if ($tR -notmatch "radio: gra http://radio\.test:$httpPort/lista\.pls «Atrapa FM» \(44100x\d, 64 kb/s, z playlisty\)") { $fail += "playlista PLS nie rozwinięta" }
+    if ($tR -notmatch "głośność 50; http://radio\.test:$httpPort/strumien \(z http://radio\.test:$httpPort/lista\.pls\)") { $fail += "radio stan bez głośności albo playlisty" }
+    if ($tR -notmatch 'radio: głośność 60') { $fail += "radio glosnosc +10 nie zadziałało" }
     if ($tR -notmatch "http://radio\.test:$httpPort/strumien") { $fail += "brak adresu po przekierowaniu" }
     if ($tR -notmatch 'radio: Atrapa Ton zatrzymane po \d+ ms') { $fail += "radio stop nie zatrzymał" }
     if ($tR -notmatch 'radio: [^\r\n]*https wymaga TLS') { $fail += "https bez czytelnej odmowy" }
@@ -232,6 +264,10 @@ if ($Radio) {
             if ([Math]::Abs($m.hz - 440) -le 10) { $suma += $m.sekundy }
         }
         if ($suma -lt 3) { $fail += ("tonu 440 Hz w nagraniu {0:N2} s zamiast >= 3 s" -f $suma) }
+        $pk = Get-Peaks $wav 2.0 1.5
+        Write-Host ("WAV szczyt: początek {0}, koniec {1}" -f $pk.poczatek, $pk.koniec)
+        if ($pk.poczatek -lt 1000) { $fail += "początek nagrania za cichy ($($pk.poczatek))" }
+        if ($pk.koniec -le 0 -or $pk.koniec -gt 0.35 * $pk.poczatek) { $fail += "głośność nie ściszyła wyjścia (szczyt końca $($pk.koniec) przy początku $($pk.poczatek))" }
     }
     if ($fail.Count -eq 0) { Write-Host "QEMU_AUDIO_RADIO_OK"; exit 0 }
     foreach ($f in $fail) { Write-Host "FAIL: $f" }

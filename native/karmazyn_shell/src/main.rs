@@ -2326,6 +2326,8 @@ fn print_help() {
   radio graj <nr|nazwa|url>     strumień MP3 (HTTP/ICY) gra w tle; radio stop · radio stan (tytuł ICY)
   radio szukaj <tekst>          katalog Radio-Browser (MP3 po http): wyniki w1… — radio graj w1,
                                 radio dodaj <nazwa> w1; radio wyniki; radio katalog [host[:port]|-]
+  radio glosnosc [0-100|+N|-N]  głośność (atom w świecie; grające radio od razu); playlisty m3u/pls
+                                rozwija radio graj samo
   net dns [nazwa]               serwery DNS i pamięć / adres IPv4 nazwy (własny resolver PID 1)
   net dns serwer <adres[:port]> serwer w świecie (atom resolver w net); `-` usuwa;
                                 bez niego KARMAZYN_DNS, potem dns= z dzierżawy DHCP

@@ -1,6 +1,7 @@
 //! Minister radia: strumień internetowego radia jako bajty dźwięku.
 //!
-//! [`polacz`] otwiera `http://…` (przekierowania, `chunked`, ICY) i oddaje
+//! [`polacz`] otwiera `http://…` (przekierowania, `chunked`, playlisty
+//! M3U/PLS, ICY) i oddaje
 //! [`Strumien`]: `Read` z samym dźwiękiem (MP3), opis stacji z nagłówków
 //! i [`icy::Tytul`] aktualizowany z metadanych. Dekodowanie i odtwarzanie
 //! należą do `karmazyn_dzwiek`; stacje jako atomy trzyma shell (korzeń
@@ -13,6 +14,7 @@ pub mod adres;
 pub mod http;
 pub mod icy;
 pub mod katalog;
+pub mod playlista;
 
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -35,6 +37,8 @@ pub struct Info {
     pub typ: Option<String>,
     pub metaint: usize,
     pub chunked: bool,
+    /// Playlista, z której wzięto adres strumienia.
+    pub playlista: Option<String>,
 }
 
 pub struct Strumien {
@@ -55,9 +59,6 @@ fn odmowa_typu(typ: &str) -> Option<&'static str> {
     match t.as_str() {
         "audio/aac" | "audio/aacp" | "audio/x-aac" | "audio/mp4" => Some("AAC — dekoder jeszcze nie (plan: po MP3)"),
         "audio/ogg" | "application/ogg" | "audio/opus" | "audio/flac" => Some("Ogg/Opus/FLAC — dekoder nie istnieje"),
-        "audio/mpegurl" | "audio/x-mpegurl" | "application/vnd.apple.mpegurl" | "audio/x-scpls" => {
-            Some("to playlista (m3u/pls), nie strumień — podaj adres strumienia")
-        }
         "text/html" => Some("to strona HTML, nie strumień"),
         _ => None,
     }
@@ -70,8 +71,37 @@ pub fn polacz(
     rozwiaz: &dyn Fn(&str, u16) -> Result<SocketAddr, String>,
     czekanie: Duration,
 ) -> Result<Strumien, String> {
+    polacz_z(adres, rozwiaz, czekanie, true)
+}
+
+/// `playlista`: czy wolno rozwinąć playlistę (jeden poziom — playlista
+/// w playliście to błąd, nie pętla).
+fn polacz_z(
+    adres: &str,
+    rozwiaz: &dyn Fn(&str, u16) -> Result<SocketAddr, String>,
+    czekanie: Duration,
+    playlista: bool,
+) -> Result<Strumien, String> {
     let (a, o, tcp) = otworz(adres, rozwiaz, czekanie, true)?;
-    strumien(a, o, tcp)
+    if !playlista::czy_playlista(o.naglowek("content-type"), &a.sciezka) {
+        return strumien(a, o, tcp);
+    }
+    if !playlista {
+        return Err(format!("{a}: playlista w playliście"));
+    }
+    let tresc = czytaj_tresc(&a, &o, tcp, playlista::MAX_PLAYLISTA)?;
+    let adresy = playlista::adresy(&tresc).map_err(|e| format!("{a}: {e}"))?;
+    let mut ostatni = String::new();
+    for k in &adresy {
+        match polacz_z(k, rozwiaz, czekanie, false) {
+            Ok(mut s) => {
+                s.info.playlista = Some(a.to_string());
+                return Ok(s);
+            }
+            Err(e) => ostatni = e,
+        }
+    }
+    Err(format!("{a}: żaden z {} adresów playlisty nie gra (ostatni: {ostatni})", adresy.len()))
 }
 
 /// Cała treść odpowiedzi (np. JSON katalogu stacji), najwyżej `limit` bajtów.
@@ -82,9 +112,13 @@ pub fn pobierz(
     limit: usize,
 ) -> Result<Vec<u8>, String> {
     let (a, o, tcp) = otworz(adres, rozwiaz, czekanie, false)?;
+    czytaj_tresc(&a, &o, tcp, limit)
+}
+
+fn czytaj_tresc(a: &Adres, o: &http::Odpowiedz, tcp: TcpStream, limit: usize) -> Result<Vec<u8>, String> {
     let mut tresc = Vec::new();
     // limit + 1: wiadomo, że odpowiedź była dłuższa, bez czytania całej
-    tresc_odpowiedzi(&o, tcp)
+    tresc_odpowiedzi(o, tcp)
         .take(limit as u64 + 1)
         .read_to_end(&mut tresc)
         .map_err(|e| format!("{a}: odczyt: {e}"))?;
@@ -146,6 +180,7 @@ fn strumien(a: Adres, o: http::Odpowiedz, tcp: TcpStream) -> Result<Strumien, St
         typ,
         metaint,
         chunked,
+        playlista: None,
     };
     let tytul = Tytul::default();
     let tresc = tresc_odpowiedzi(&o, tcp);
@@ -179,7 +214,7 @@ mod tests {
         assert!(odmowa_typu("audio/mpeg").is_none());
         assert!(odmowa_typu("application/octet-stream").is_none());
         assert!(odmowa_typu("audio/aacp").unwrap().contains("AAC"));
-        assert!(odmowa_typu("Audio/X-MpegURL; charset=utf-8").unwrap().contains("playlista"));
+        assert!(odmowa_typu("Audio/X-MpegURL; charset=utf-8").is_none(), "playlistę rozwija polacz");
     }
 
     /// Losowe i przekłamane dane od „serwera”: parsery kończą błędem albo
@@ -212,6 +247,7 @@ mod tests {
             let m = 1 + (los() as usize) % 64;
             let _ = icy::Icy::new(&d[..], m, Tytul::default()).read_to_end(&mut out);
             let _ = icy::tytul_z_metadanych(&d);
+            let _ = playlista::adresy(&d);
             let _ = Adres::parsuj(&String::from_utf8_lossy(&d));
         }
     }

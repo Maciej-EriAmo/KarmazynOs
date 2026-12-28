@@ -56,7 +56,7 @@ fn serwer() -> (u16, std::thread::JoinHandle<Vec<String>>) {
     let port = l.local_addr().unwrap().port();
     let h = std::thread::spawn(move || {
         let mut zapytania = Vec::new();
-        for s in l.incoming().take(12) {
+        for s in l.incoming().take(20) {
             let mut s = s.unwrap();
             let z = czytaj_zapytanie(&mut s);
             let sciezka = z.split_whitespace().nth(1).unwrap_or("").to_string();
@@ -70,7 +70,11 @@ fn serwer() -> (u16, std::thread::JoinHandle<Vec<String>>) {
                     o.extend(chunked(&przeplec(TON, 1000, "Ton 440 Hz")));
                     o
                 }
-                "/lista.m3u" => b"HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\nhttp://x/\n".to_vec(),
+                "/lista.m3u" => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\n#EXTM3U\nhttps://tls/s\nhttp://radio.test:{port}/brak\nhttp://radio.test:{port}/strumien\n"
+                )
+                .into_bytes(),
+                "/lista.pls" => format!("HTTP/1.1 200 OK\r\n\r\n[playlist]\nFile1=http://radio.test:{port}/lista.m3u\n").into_bytes(),
                 "/petla" => b"HTTP/1.1 301 Moved\r\nLocation: /petla\r\n\r\n".to_vec(),
                 "/json" => {
                     let mut o = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
@@ -112,8 +116,17 @@ fn strumien_z_przekierowaniem_chunked_i_icy() {
     assert_eq!(z_pliku.probki, ze_strumienia.probki);
     assert!(z_pliku.probki.len() > 44_100 * 5, "ok. 6 s mono");
 
-    let e = karmazyn_radio::polacz(&format!("{adres}/lista.m3u"), &rozwiaz, czekanie).err().unwrap();
-    assert!(e.contains("playlista"), "{e}");
+    // M3U: https pominięty, 404 próbowany, potem strumień
+    let mut s = karmazyn_radio::polacz(&format!("{adres}/lista.m3u"), &rozwiaz, czekanie).unwrap();
+    assert_eq!(s.info.playlista.as_deref(), Some(format!("{adres}/lista.m3u").as_str()));
+    assert_eq!(s.info.adres, format!("{adres}/strumien"));
+    let mut poczatek = [0u8; 4096];
+    s.read_exact(&mut poczatek).unwrap();
+    assert_eq!(&poczatek[..], &TON[..4096]);
+    drop(s);
+    // PLS bez typu treści, wskazujący na playlistę: jeden poziom, nie pętla
+    let e = karmazyn_radio::polacz(&format!("{adres}/lista.pls"), &rozwiaz, czekanie).err().unwrap();
+    assert!(e.contains("playlista w playliście"), "{e}");
     let e = karmazyn_radio::polacz(&format!("{adres}/brak"), &rozwiaz, czekanie).err().unwrap();
     assert!(e.ends_with("HTTP 404"), "{e}");
     let e = karmazyn_radio::polacz(&format!("{adres}/petla"), &rozwiaz, czekanie).err().unwrap();
