@@ -350,8 +350,14 @@ fn cache_bubble(store: &Store) -> BubbleId {
     find_bubble(store, CACHE_LABEL, Some(net)).unwrap_or_else(|| store.bubble_new(CACHE_LABEL, Some(net)))
 }
 
+fn find_cache_bubble(store: &Store) -> Option<BubbleId> {
+    let net = find_bubble(store, NET_LABEL, None)?;
+    find_bubble(store, CACHE_LABEL, Some(net))
+}
+
+/// Odczyt bez skutków ubocznych: nie tworzy bąbli `net` ani `dns`.
 fn cache_get(store: &Store, name: &str, now: u64) -> Option<Answer> {
-    let bid = cache_bubble(store);
+    let bid = find_cache_bubble(store)?;
     // lookup grzeje wpis (odczyt) — używana nazwa nie stygnie
     let aid = bound(store, bid, name).and_then(|_| store.lookup(bid, name))?;
     let text = String::from_utf8(store.atom_payload(aid)?).ok()?;
@@ -701,7 +707,11 @@ mod tests {
         cache_put(&s, "karmin.test", &a, 1000);
         assert_eq!(cache_get(&s, "karmin.test", 1010).unwrap().addrs, a.addrs);
         assert!(cache_get(&s, "karmin.test", 1060).is_none(), "TTL minął");
-        // wpis nie jest osiągalny: nie trzyma go korzeń i nie idzie do świata
+        // pusty świat: odczyt pamięci nie tworzy bąbli
+    let pusty = Store::new(true);
+    assert!(cache_get(&pusty, "karmin.test", 0).is_none());
+    assert!(pusty.bubble_ids().is_empty());
+    // wpis nie jest osiągalny: nie trzyma go korzeń i nie idzie do świata
         let bid = cache_bubble(&s);
         let aid = bound(&s, bid, "karmin.test").unwrap();
         assert!(!s.reachable().contains(&aid));

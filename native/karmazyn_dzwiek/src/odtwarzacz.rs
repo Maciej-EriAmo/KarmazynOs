@@ -9,12 +9,14 @@
 //!
 //! Głośność ([`Glosnosc`]) działa na wyjściu, porcja po porcji: zmiana
 //! słychać po najwyżej 20 ms, a atomy w Store zostają nietknięte (`cofnij`
-//! gra je w głośności z chwili powtórki).
+//! gra je w głośności z chwili powtórki). Odtwarzacz nie trzyma głośności
+//! sam: pyta o nią co porcję funkcję od wołającego ([`Glosnosc::z`]), np.
+//! odczyt atomu ustawień — prawdą jest Store, nie kopia w wątku.
 //!
 //! Odtwarzacz nie rysuje. Skóra (konsola, Lua, grafika) czyta [`Stan`].
 //! [`Odtwarzacz::graj_w_tle`] gra w osobnym wątku i oddaje [`Gra`].
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use karmazyn_substrate::Store;
@@ -55,30 +57,30 @@ pub struct Stan {
     pub koniec_zrodla: bool,
 }
 
-/// Głośność 0–100 wspólna dla wątku odtwarzacza i skóry. Krzywa sześcienna
-/// (jak w mpv, którego używał Radiozaur): 50 = ok. −18 dB, 0 = cisza.
-#[derive(Debug, Clone)]
-pub struct Glosnosc(Arc<AtomicU32>);
+/// Głośność 0–100 czytana co porcję. Krzywa sześcienna (jak w mpv, którego
+/// używał Radiozaur): 50 = ok. −18 dB, 0 = cisza.
+#[derive(Clone)]
+pub struct Glosnosc(Arc<dyn Fn() -> u32 + Send + Sync>);
 
 impl Default for Glosnosc {
     fn default() -> Self {
-        Self(Arc::new(AtomicU32::new(100)))
+        Self::stala(100)
     }
 }
 
 impl Glosnosc {
-    pub fn new(procent: u32) -> Self {
-        let g = Self::default();
-        g.ustaw(procent);
-        g
+    /// Stała głośność (ton, testy).
+    pub fn stala(procent: u32) -> Self {
+        Self(Arc::new(move || procent))
     }
 
-    pub fn ustaw(&self, procent: u32) {
-        self.0.store(procent.min(100), Ordering::Relaxed);
+    /// Głośność z funkcji wołającego, np. odczyt atomu ustawień w Store.
+    pub fn z(f: impl Fn() -> u32 + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
     }
 
     pub fn procent(&self) -> u32 {
-        self.0.load(Ordering::Relaxed)
+        (self.0)().min(100)
     }
 
     /// Mnożnik amplitudy w 1/65536 (bez liczb zmiennoprzecinkowych w pętli).
@@ -106,6 +108,7 @@ pub struct Odtwarzacz {
     stan: Stan,
     stop: Arc<AtomicBool>,
     glosnosc: Glosnosc,
+    nazwa: String,
 }
 
 impl Odtwarzacz {
@@ -129,12 +132,13 @@ impl Odtwarzacz {
             stan: Stan::default(),
             stop: Arc::new(AtomicBool::new(false)),
             glosnosc: Glosnosc::default(),
+            nazwa: nazwa.to_string(),
         })
     }
 
-    /// Uchwyt głośności (ten sam po `graj_w_tle`, także w [`Gra::glosnosc`]).
-    pub fn glosnosc(&self) -> Glosnosc {
-        self.glosnosc.clone()
+    /// Skąd brać głośność (domyślnie stałe 100).
+    pub fn ustaw_glosnosc(&mut self, g: Glosnosc) {
+        self.glosnosc = g;
     }
 
     pub fn stan(&self) -> Stan {
@@ -227,6 +231,7 @@ impl Odtwarzacz {
     pub fn graj_w_tle(self) -> Gra {
         let stop = self.stop.clone();
         let glosnosc = self.glosnosc.clone();
+        let nazwa = self.nazwa.clone();
         let wspolny = Arc::new(Mutex::new(StanGry { stan: self.stan(), wynik: None }));
         let w = wspolny.clone();
         let watek = std::thread::spawn(move || {
@@ -254,7 +259,7 @@ impl Odtwarzacz {
                 g.wynik = Some(wynik.map(|_| ()));
             }
         });
-        Gra { stop, wspolny, watek: Some(watek), glosnosc }
+        Gra { stop, wspolny, watek: Some(watek), glosnosc, nazwa }
     }
 }
 
@@ -270,12 +275,18 @@ pub struct Gra {
     wspolny: Arc<Mutex<StanGry>>,
     watek: Option<std::thread::JoinHandle<()>>,
     glosnosc: Glosnosc,
+    nazwa: String,
 }
 
 impl Gra {
-    /// Głośność grającego dźwięku (zmiana działa od następnej porcji).
-    pub fn glosnosc(&self) -> &Glosnosc {
-        &self.glosnosc
+    /// Głośność, którą odtwarzacz słyszy teraz.
+    pub fn glosnosc(&self) -> u32 {
+        self.glosnosc.procent()
+    }
+
+    /// Nazwa strumienia (bąbel `dzwiek:<nazwa>`), np. `radio`, `sinus`.
+    pub fn strumien(&self) -> &str {
+        &self.nazwa
     }
 
     pub fn stan(&self) -> Stan {
@@ -340,15 +351,17 @@ mod tests {
 
     #[test]
     fn glosnosc_na_wyjsciu_atomy_bez_zmian() {
-        let g = Glosnosc::default();
         let p = [1000i16, -32768, 32767];
-        assert!(matches!(g.zastosuj(&p), std::borrow::Cow::Borrowed(_)), "100 % bez kopii");
-        g.ustaw(50);
-        assert_eq!(g.zastosuj(&p).as_ref(), &[125, -4096, 4095], "krzywa sześcienna: 1/8");
-        g.ustaw(0);
-        assert_eq!(g.zastosuj(&p).as_ref(), &[0, 0, 0]);
-        g.ustaw(500);
-        assert_eq!(g.procent(), 100, "przycięte do 100");
+        assert!(matches!(Glosnosc::default().zastosuj(&p), std::borrow::Cow::Borrowed(_)), "100 % bez kopii");
+        assert_eq!(Glosnosc::stala(50).zastosuj(&p).as_ref(), &[125, -4096, 4095], "krzywa sześcienna: 1/8");
+        assert_eq!(Glosnosc::stala(0).zastosuj(&p).as_ref(), &[0, 0, 0]);
+        assert_eq!(Glosnosc::stala(500).procent(), 100, "przycięte do 100");
+        // funkcja wołającego: zmiana źródła = zmiana głośności, bez kopii w odtwarzaczu
+        let zrodlo = Arc::new(std::sync::atomic::AtomicU32::new(100));
+        let z = zrodlo.clone();
+        let g = Glosnosc::z(move || z.load(Ordering::Relaxed));
+        zrodlo.store(50, Ordering::Relaxed);
+        assert_eq!(g.procent(), 50);
 
         // odtwarzacz: wyjście ściszone, atom w Store ma pełne próbki
         let f = Format::new(8000, 1).unwrap();
@@ -357,7 +370,7 @@ mod tests {
         let store = Store::new(true);
         let ust = Ustawienia { atomow_na_epoke: 0, ..Ustawienia::default() };
         let mut o = Odtwarzacz::new(&store, "g", wav(f, &wejscie), Box::new(Wspolna(out.clone())), ust).unwrap();
-        o.glosnosc().ustaw(50);
+        o.ustaw_glosnosc(Glosnosc::stala(50));
         while o.krok().unwrap() {}
         assert!(out.lock().unwrap().iter().all(|&x| x == 1000));
         let atom = store.atom_ids().into_iter().find(|a| store.atom_payload(*a).is_some_and(|p| p.len() == 16_000));

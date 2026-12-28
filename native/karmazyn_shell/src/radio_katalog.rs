@@ -1,10 +1,12 @@
 //! `radio szukaj` — lista stacji z katalogu Radio-Browser, jak w Radiozaurze.
 //!
 //! Lustra: `/json/servers` z `all.api.radio-browser.info` (tylko nazwy
-//! `*.api.radio-browser.info`, najwyżej 4, pamięć sesji 12 h), w razie
-//! awarii lista awaryjna. Własne lustro (np. atrapa bramki albo prywatna
-//! kopia katalogu) ustawia `radio katalog <host[:port]>` — atom `:katalog`
-//! w korzeniu `radio`, trwały ze światem.
+//! `*.api.radio-browser.info`, najwyżej 4), w razie awarii lista awaryjna.
+//! Odkryta lista to atom `lustra` w bąblu `lustra`, dziecku
+//! `radio:ustawienia`, które nie jest korzeniem: żyje tylko T (każde
+//! wyszukiwanie ją grzeje; nieużywana stygnie i znika, wtedy odkrycie od
+//! nowa) i nie idzie na dysk. Własne lustro (atrapa bramki, prywatna kopia
+//! katalogu) to ustawienie `katalog` (`radio katalog <host[:port]>`).
 //!
 //! Wyniki to atomy `s="wynik"` w bąblu-korzeniu `radio:wyniki`, związane
 //! jako `w1`, `w2`, …: osiągalne, dopóki są bieżącą odpowiedzią. Nowe
@@ -15,18 +17,15 @@
 
 use karmazyn_radio::katalog;
 use karmazyn_substrate::{BubbleId, Store, T_INIT};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const WYNIKI: &str = "radio:wyniki";
 const ATOM_WYNIK: &str = "wynik";
-pub const KATALOG: &str = ":katalog";
+const KATALOG: &str = "katalog";
+const LUSTRA: &str = "lustra";
 const CZEKANIE: Duration = Duration::from_secs(10);
-const LUSTRA_TTL: Duration = Duration::from_secs(12 * 3600);
 const MAX_NAZWA: usize = 80;
 const DOMYSLNY_LIMIT: usize = 20;
-
-static LUSTRA: Mutex<Option<(Vec<String>, Instant)>> = Mutex::new(None);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wynik {
@@ -125,11 +124,26 @@ fn obroc<T>(v: &mut [T]) {
     }
 }
 
-fn lustra(rozwiaz: &dyn Fn(&str, u16) -> Result<std::net::SocketAddr, String>) -> Vec<String> {
-    if let Some((v, kiedy)) = LUSTRA.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        if kiedy.elapsed() < LUSTRA_TTL {
-            return v.clone();
-        }
+/// Bąbel listy luster: dziecko `radio:ustawienia`, nie korzeń (żyje T).
+fn babel_luster(store: &Store) -> BubbleId {
+    let u = crate::radio::ustawienia(store);
+    store
+        .bubble_ids()
+        .into_iter()
+        .find(|b| store.bubble_label(*b).as_deref() == Some(LUSTRA) && store.bubble_parent(*b) == Some(Some(u)))
+        .unwrap_or_else(|| store.bubble_new(LUSTRA, Some(u)))
+}
+
+/// Lista luster z atomu (odczyt grzeje), a gdy wystygła — odkrycie od nowa.
+fn lustra(store: &Store, rozwiaz: &dyn Fn(&str, u16) -> Result<std::net::SocketAddr, String>) -> Vec<String> {
+    let b = babel_luster(store);
+    let z_atomu = crate::radio::zwiazany(store, b, LUSTRA)
+        .and_then(|_| store.lookup(b, LUSTRA))
+        .and_then(|a| String::from_utf8(store.atom_payload(a)?).ok())
+        .map(|p| p.lines().filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty());
+    if let Some(v) = z_atomu {
+        return v;
     }
     let mut v = karmazyn_radio::pobierz(&katalog::adres_luster(), rozwiaz, CZEKANIE, 64 * 1024)
         .map(|j| parsuj_lustra(&j))
@@ -139,32 +153,30 @@ fn lustra(rozwiaz: &dyn Fn(&str, u16) -> Result<std::net::SocketAddr, String>) -
     }
     obroc(&mut v);
     v.truncate(katalog::MAX_LUSTER);
-    *LUSTRA.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.clone(), Instant::now()));
+    let _ = crate::radio::zapisz(store, b, LUSTRA, LUSTRA, v.join("\n") + "\n");
     v
 }
 
-// ── własne lustro (atom w korzeniu radio) ───────────────────────────────
+/// Wszystkie lustra zawiodły: odpięta lista stygnie, następne szukanie odkrywa od nowa.
+fn zapomnij_lustra(store: &Store) {
+    store.unbind(babel_luster(store), LUSTRA);
+}
+
+// ── własne lustro (ustawienie `katalog`) ─────────────────────────────────
 
 pub fn wlasne_lustro(store: &Store) -> Option<String> {
-    let b = crate::radio::find_root(store)?;
-    let aid = store.bubble_bindings(b)?.into_iter().find(|(n, _)| n == KATALOG).map(|(_, a)| a)?;
-    let p = String::from_utf8(store.atom_payload(aid)?).ok()?;
-    p.lines().find_map(|l| l.strip_prefix("lustro=")).map(str::to_string)
+    crate::radio::ustawienie(store, KATALOG)
 }
 
 /// `radio katalog <host[:port]>` / `-` (z powrotem radio-browser.info).
 pub fn ustaw_lustro(store: &Store, lustro: Option<&str>) -> Result<String, String> {
-    let b = crate::radio::root(store);
     let Some(l) = lustro else {
-        store.unbind(b, KATALOG);
+        crate::radio::ustaw(store, KATALOG, None)?;
         return Ok(format!("Radio-Browser ({})", katalog::ODKRYWANIE));
     };
     // walidacja tym samym parserem co adresy stacji
-    let a = karmazyn_radio::Adres::parsuj(&format!("http://{l}/"))?;
-    let l = a.naglowek_host();
-    let aid = store.atom_new("katalog", "radio", T_INIT);
-    store.atom_set_guest(aid, 0, Some(format!("lustro={l}\n").into_bytes()));
-    store.bind(b, KATALOG, aid).map_err(|e| e.to_string())?;
+    let l = karmazyn_radio::Adres::parsuj(&format!("http://{l}/"))?.naglowek_host();
+    crate::radio::ustaw(store, KATALOG, Some(&l))?;
     Ok(l)
 }
 
@@ -206,6 +218,8 @@ pub fn wyniki(store: &Store) -> Vec<Wynik> {
         .filter(|(_, a)| store.has_atom(*a))
         .filter_map(|(n, a)| {
             let nr = n.strip_prefix('w')?.parse().ok()?;
+            // przeglądanie i wybór wyniku to odczyt: grzeje
+            store.heat(a);
             let w = Wynik::z_payload(&String::from_utf8(store.atom_payload(a)?).ok()?)?;
             Some((nr, w))
         })
@@ -232,7 +246,7 @@ pub fn szukaj(store: &Store, tekst: &str) -> Result<(Vec<Wynik>, usize, String),
     };
     let lista = match wlasne_lustro(store) {
         Some(l) => vec![l],
-        None => lustra(&rozwiaz),
+        None => lustra(store, &rozwiaz),
     };
     let mut ostatni = String::from("brak lustra");
     for l in &lista {
@@ -246,13 +260,36 @@ pub fn szukaj(store: &Store, tekst: &str) -> Result<(Vec<Wynik>, usize, String),
         }
     }
     // lustra z odkrycia mogły paść — następnym razem odkryj od nowa
-    *LUSTRA.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    zapomnij_lustra(store);
     Err(ostatni)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lustra_zyja_t_nie_reach() {
+        let s = Store::new(true);
+        let nie_pytaj = |_: &str, _: u16| -> Result<std::net::SocketAddr, String> { Err("bez sieci".into()) };
+        // bez sieci: lista awaryjna, zapisana jako atom
+        let v = lustra(&s, &nie_pytaj);
+        assert!(!v.is_empty() && v.iter().all(|l| l.ends_with(".api.radio-browser.info")));
+        let b = babel_luster(&s);
+        assert!(!s.is_root(b), "bąbel luster nie jest korzeniem");
+        let aid = crate::radio::zwiazany(&s, b, LUSTRA).unwrap();
+        assert!(!s.reachable().contains(&aid));
+        // drugie pytanie: z atomu (ta sama kolejność), nie z odkrycia
+        assert_eq!(lustra(&s, &nie_pytaj), v);
+        // nieużywana lista stygnie i znika; ustawienia zostają
+        crate::radio::ustaw(&s, KATALOG, Some("x.test")).unwrap();
+        for _ in 0..200 {
+            s.tick();
+        }
+        assert!(!s.has_atom(aid));
+        assert_eq!(wlasne_lustro(&s).as_deref(), Some("x.test"));
+        zapomnij_lustra(&s);
+    }
 
     const JSON: &str = r#"[
       {"name":"Jazz \u001b[31mFM","url":"https://x/s","url_resolved":"http://jazz.test:8000/s","countrycode":"PL","codec":"MP3","bitrate":128,"stationuuid":"1"},
@@ -317,6 +354,7 @@ mod tests {
         assert_eq!(ustaw_lustro(&s, Some("Radio.Test:8080")).unwrap(), "radio.test:8080");
         assert_eq!(wlasne_lustro(&s).as_deref(), Some("radio.test:8080"));
         assert!(crate::radio::stacje(&s).is_empty(), "lustro to nie stacja");
+        assert!(crate::radio::find_root(&s).is_none(), "ustawienie nie tworzy korzenia stacji");
         assert!(ustaw_lustro(&s, Some("zly host/x")).is_err());
         ustaw_lustro(&s, None).unwrap();
         assert_eq!(wlasne_lustro(&s), None);

@@ -1,52 +1,136 @@
-//! `radio` — radio internetowe w konsoli (krok R1 planu Radiozaura).
+//! `radio` — radio internetowe w konsoli (kroki R1–R2 planu Radiozaura).
 //!
-//! Stacja to atom `s="stacja"`, `e=<nazwa>` w bąblu-korzeniu `radio`
-//! (ładunek `adres=http://…`), więc lista żyje ze światem KAFD. Strumień
-//! otwiera `karmazyn_radio` (HTTP/1.1, ICY; nazwę hosta rozwiązuje `dns.rs`),
-//! dekoduje `karmazyn_dzwiek::zrodlo::Mp3`, a ramki PCM są atomami bąbla
-//! `dzwiek:radio` jak przy `dzwiek sinus`: zagrane stygną w epokach PID 1
-//! i nie idą na dysk. Tytuł z metadanych ICY trzyma sesja (pamięć PID 1).
+//! Wszystko, co radio wie, jest bąblami i atomami w Store; życiem rządzi
+//! T×reach. Pamięć PID 1 trzyma tylko uchwyt wątku nośnika (`App::dzwiek`).
+//!
+//! | Bąbel | Korzeń? | Atomy | Reach = czy |
+//! |-------|---------|-------|-------------|
+//! | `radio` | tak | `stacja` (`e` = nazwa, `adres=`) | jest na liście |
+//! | `radio:ustawienia` | tak | `glosnosc`, `katalog` (`wartosc=`) | ustawione |
+//! | `lustra` (dziecko ustawień) | nie | `lustra` | — żyje tylko T |
+//! | `radio:wyniki` | tak | `wynik` jako `w1…` | bieżąca odpowiedź |
+//! | `dzwiek:radio` | gdy gra | ramki PCM, `grane`, `tytul` | strumień otwarty |
+//!
+//! T mówi „kiedy”: odczyt z polecenia (lista, wybór stacji, ustawienie,
+//! stan) grzeje atom jak `lookup` (`HEAT_READ`), zapis grzeje jak zapis.
+//! Wyjątek: odtwarzacz próbkuje głośność co 20 ms bez grzania — to odczyt
+//! nośnika, nie użycie przez kogoś.
+//!
+//! Stan grania (stacja, adres, playlista, tytuł ICY) to atomy w bąblu
+//! strumienia: osiągalne, dopóki strumień jest korzeniem; po stopie bąbel
+//! przestaje być korzeniem i stygną same. Głośność odtwarzacz czyta co
+//! porcję prosto z atomu `glosnosc` — zmiana atomu dowolną drogą (polecenie,
+//! Lua, `atom`) słychać po ≤ 20 ms.
 //!
 //! `radio graj` czeka na połączenie i pierwszą ramkę (do ok. 15 s), potem
-//! gra w tle; konsola odpowiada. Lista stacji z katalogu Radio-Browser:
-//! `radio szukaj` (`radio_katalog.rs`). Servitor `radio` i skóra Lua — R2.
+//! gra w tle; konsola odpowiada. Katalog: `radio szukaj` (`radio_katalog.rs`).
 
 use karmazyn_substrate::{AtomId, BubbleId, Store, T_INIT};
 use std::time::Duration;
 
 const LABEL: &str = "radio";
-/// Atom głośności w korzeniu `radio` (ustawienie, nie stacja).
-const GLOSNOSC: &str = ":glosnosc";
-const GLOSNOSC_DOMYSLNA: u32 = 100;
+const USTAWIENIA: &str = "radio:ustawienia";
+/// Bąbel strumienia radia w `karmazyn_dzwiek` (`dzwiek:<nazwa>`).
+const STRUMIEN: &str = "radio";
+const BABEL_STRUMIENIA: &str = "dzwiek:radio";
 const ATOM: &str = "stacja";
+const GLOSNOSC_DOMYSLNA: u32 = 100;
 const MAX_NAZWA: usize = 40;
 /// Najdłuższa cisza serwera w trakcie grania.
 const CZEKANIE: Duration = Duration::from_secs(15);
 
-/// Grane teraz radio (obok `App::dzwiek`, który trzyma wątek odtwarzacza).
-pub struct Sesja {
-    pub stacja: String,
-    pub info: karmazyn_radio::Info,
-    pub tytul: karmazyn_radio::Tytul,
-}
+// ── bąble ───────────────────────────────────────────────────────────────
 
-pub(crate) fn find_root(store: &Store) -> Option<BubbleId> {
+fn find_label_root(store: &Store, label: &str) -> Option<BubbleId> {
     store
         .bubble_ids()
         .into_iter()
-        .filter(|b| store.bubble_label(*b).as_deref() == Some(LABEL) && store.is_root(*b))
+        .filter(|b| store.bubble_label(*b).as_deref() == Some(label) && store.is_root(*b))
         .max()
 }
 
-pub(crate) fn root(store: &Store) -> BubbleId {
-    find_root(store).unwrap_or_else(|| {
-        let b = store.bubble_new(LABEL, None);
+fn label_root(store: &Store, label: &str) -> BubbleId {
+    find_label_root(store, label).unwrap_or_else(|| {
+        let b = store.bubble_new(label, None);
         store.set_root(b);
         b
     })
 }
 
+pub(crate) fn find_root(store: &Store) -> Option<BubbleId> {
+    find_label_root(store, LABEL)
+}
+
+pub(crate) fn root(store: &Store) -> BubbleId {
+    label_root(store, LABEL)
+}
+
+pub(crate) fn find_ustawienia(store: &Store) -> Option<BubbleId> {
+    find_label_root(store, USTAWIENIA)
+}
+
+pub(crate) fn ustawienia(store: &Store) -> BubbleId {
+    label_root(store, USTAWIENIA)
+}
+
+/// Atom związany jako `nazwa` w `bid`, jeśli żyje.
+pub(crate) fn zwiazany(store: &Store, bid: BubbleId, nazwa: &str) -> Option<AtomId> {
+    store
+        .bubble_bindings(bid)?
+        .into_iter()
+        .find(|(n, a)| n == nazwa && store.has_atom(*a))
+        .map(|(_, a)| a)
+}
+
+/// Pole ładunku bez grzania (próbkowanie nośnika).
+fn pole(store: &Store, aid: AtomId, klucz: &str) -> Option<String> {
+    let p = String::from_utf8(store.atom_payload(aid)?).ok()?;
+    p.lines().find_map(|l| l.strip_prefix(klucz)).map(str::to_string)
+}
+
+/// Pole ładunku czytane przez kogoś (polecenie, skóra): odczyt grzeje.
+pub(crate) fn pole_uzyte(store: &Store, aid: AtomId, klucz: &str) -> Option<String> {
+    store.heat(aid);
+    pole(store, aid, klucz)
+}
+
+/// Zapisuje (albo podmienia) atom `rodzaj` związany jako `nazwa` w `bid`.
+pub(crate) fn zapisz(store: &Store, bid: BubbleId, rodzaj: &str, nazwa: &str, payload: String) -> Result<AtomId, String> {
+    let p = Some(payload.into_bytes());
+    if let Some(aid) = zwiazany(store, bid, nazwa) {
+        if store.atom_se(aid).is_some_and(|(s, _)| s == rodzaj) {
+            store.atom_set_guest(aid, 0, p);
+            return Ok(aid);
+        }
+    }
+    let aid = store.atom_new(rodzaj, nazwa, T_INIT);
+    store.atom_set_guest(aid, 0, p);
+    store.bind(bid, nazwa, aid).map_err(|e| e.to_string())?;
+    Ok(aid)
+}
+
+/// Wartość ustawienia (`glosnosc`, `katalog`) z korzenia `radio:ustawienia`.
+pub(crate) fn ustawienie(store: &Store, nazwa: &str) -> Option<String> {
+    let b = find_ustawienia(store)?;
+    pole_uzyte(store, zwiazany(store, b, nazwa)?, "wartosc=")
+}
+
+/// `None` odpina ustawienie (wraca domyślne).
+pub(crate) fn ustaw(store: &Store, nazwa: &str, wartosc: Option<&str>) -> Result<(), String> {
+    let b = ustawienia(store);
+    match wartosc {
+        None => {
+            store.unbind(b, nazwa);
+            Ok(())
+        }
+        Some(w) => zapisz(store, b, nazwa, nazwa, format!("wartosc={w}\n")).map(|_| ()),
+    }
+}
+
+// ── stacje ──────────────────────────────────────────────────────────────
+
 /// Stacje (nazwa, adres) posortowane po nazwie; numer = pozycja od 1.
+/// Stacja to atom rodzaju `stacja` — nie nazwa wiązania ani treść.
 pub fn stacje(store: &Store) -> Vec<(String, String)> {
     let Some(b) = find_root(store) else {
         return Vec::new();
@@ -55,13 +139,8 @@ pub fn stacje(store: &Store) -> Vec<(String, String)> {
         .bubble_bindings(b)
         .unwrap_or_default()
         .into_iter()
-        // `:katalog` i inne ustawienia korzenia to nie stacje
-        .filter(|(n, a)| !n.starts_with(':') && store.has_atom(*a))
-        .filter_map(|(n, a)| {
-            let p = String::from_utf8(store.atom_payload(a)?).ok()?;
-            let adres = p.lines().find_map(|l| l.strip_prefix("adres="))?.to_string();
-            Some((n, adres))
-        })
+        .filter(|(_, a)| store.has_atom(*a) && store.atom_se(*a).is_some_and(|(s, _)| s == ATOM))
+        .filter_map(|(n, a)| Some((n, pole_uzyte(store, a, "adres=")?)))
         .collect();
     v.sort();
     v
@@ -72,12 +151,12 @@ fn sprawdz_nazwe(n: &str) -> Result<(), String> {
         && n.chars().count() <= MAX_NAZWA
         && n.chars().all(|c| !c.is_control() && !c.is_whitespace())
         && n.parse::<usize>().is_err()
-        && !n.contains(':')
+        && !n.contains("://")
         && !(n.starts_with('w') && n[1..].parse::<usize>().is_ok());
     if ok {
         Ok(())
     } else {
-        Err(format!("{n:?}: nazwa stacji to jedno słowo do {MAX_NAZWA} znaków, bez `:`, nie liczba i nie w<nr>"))
+        Err(format!("{n:?}: nazwa stacji to jedno słowo do {MAX_NAZWA} znaków, nie liczba, nie adres i nie w<nr>"))
     }
 }
 
@@ -86,65 +165,8 @@ pub fn dodaj(store: &Store, nazwa: &str, adres: &str) -> Result<String, String> 
     // `w3` = adres trzeciego wyniku `radio szukaj`
     let z_wyniku = crate::radio_katalog::wynik(store, adres).map(|w| w.adres);
     let a = karmazyn_radio::Adres::parsuj(z_wyniku.as_deref().unwrap_or(adres))?;
-    let b = root(store);
-    let payload = Some(format!("adres={a}\n").into_bytes());
-    let istnieje: Option<AtomId> = store
-        .bubble_bindings(b)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|(n, x)| n == nazwa && store.has_atom(*x))
-        .map(|(_, x)| x);
-    match istnieje {
-        Some(aid) => {
-            store.atom_set_guest(aid, 0, payload);
-        }
-        None => {
-            let aid = store.atom_new(ATOM, nazwa, T_INIT);
-            store.atom_set_guest(aid, 0, payload);
-            store.bind(b, nazwa, aid).map_err(|e| e.to_string())?;
-        }
-    }
+    zapisz(store, root(store), ATOM, nazwa, format!("adres={a}\n"))?;
     Ok(a.to_string())
-}
-
-/// Głośność zapisana w świecie (domyślnie 100).
-pub fn glosnosc(store: &Store) -> u32 {
-    find_root(store)
-        .and_then(|b| store.bubble_bindings(b)?.into_iter().find(|(n, _)| n == GLOSNOSC))
-        .and_then(|(_, a)| String::from_utf8(store.atom_payload(a)?).ok())
-        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("procent=")?.parse().ok()))
-        .map_or(GLOSNOSC_DOMYSLNA, |p: u32| p.min(100))
-}
-
-/// `50`, `+10`, `-10` → nowa głośność, zapisana jako atom `:glosnosc`.
-pub fn ustaw_glosnosc(store: &Store, arg: &str) -> Result<u32, String> {
-    let teraz = glosnosc(store) as i64;
-    let zla = || format!("{arg:?}: głośność 0–100 albo +N / -N");
-    let nowa = if let Some(d) = arg.strip_prefix('+') {
-        teraz + d.parse::<i64>().map_err(|_| zla())?
-    } else if arg.starts_with('-') && arg.len() > 1 {
-        teraz + arg.parse::<i64>().map_err(|_| zla())?
-    } else {
-        let p = arg.parse::<i64>().map_err(|_| zla())?;
-        if !(0..=100).contains(&p) {
-            return Err(zla());
-        }
-        p
-    };
-    let nowa = nowa.clamp(0, 100) as u32;
-    let b = root(store);
-    let payload = Some(format!("procent={nowa}\n").into_bytes());
-    match store.bubble_bindings(b).unwrap_or_default().into_iter().find(|(n, a)| n == GLOSNOSC && store.has_atom(*a)) {
-        Some((_, aid)) => {
-            store.atom_set_guest(aid, 0, payload);
-        }
-        None => {
-            let aid = store.atom_new("glosnosc", LABEL, T_INIT);
-            store.atom_set_guest(aid, 0, payload);
-            store.bind(b, GLOSNOSC, aid).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(nowa)
 }
 
 /// Stacja po numerze albo nazwie; `w<nr>` = wynik wyszukiwania.
@@ -161,12 +183,107 @@ pub fn znajdz(store: &Store, kto: &str) -> Option<(String, String)> {
 }
 
 pub fn usun(store: &Store, kto: &str) -> Result<String, String> {
+    if kto.starts_with('w') && kto[1..].parse::<usize>().is_ok() {
+        return Err(format!("{kto}: to wynik wyszukiwania, nie stacja"));
+    }
     let (nazwa, _) = znajdz(store, kto).ok_or_else(|| format!("{kto}: nie ma takiej stacji"))?;
-    let b = root(store);
     // odpięty atom stygnie i znika sam; nie idzie już do świata
-    store.unbind(b, &nazwa);
+    store.unbind(root(store), &nazwa);
     Ok(nazwa)
 }
+
+// ── głośność ────────────────────────────────────────────────────────────
+
+fn glosnosc_w(store: &Store, bid: Option<BubbleId>) -> u32 {
+    bid.and_then(|b| zwiazany(store, b, "glosnosc"))
+        .and_then(|a| pole(store, a, "wartosc="))
+        .and_then(|w| w.parse::<u32>().ok())
+        .map_or(GLOSNOSC_DOMYSLNA, |p| p.min(100))
+}
+
+/// Głośność zapisana w świecie (domyślnie 100). Odczyt z polecenia grzeje.
+pub fn glosnosc(store: &Store) -> u32 {
+    let b = find_ustawienia(store);
+    if let Some(a) = b.and_then(|b| zwiazany(store, b, "glosnosc")) {
+        store.heat(a);
+    }
+    glosnosc_w(store, b)
+}
+
+/// `50`, `+10`, `-10` → nowa głośność w atomie `glosnosc`.
+pub fn ustaw_glosnosc(store: &Store, arg: &str) -> Result<u32, String> {
+    let teraz = glosnosc(store) as i64;
+    let zla = || format!("{arg:?}: głośność 0–100 albo +N / -N");
+    let nowa = if let Some(d) = arg.strip_prefix('+') {
+        teraz + d.parse::<i64>().map_err(|_| zla())?
+    } else if arg.starts_with('-') && arg.len() > 1 {
+        teraz + arg.parse::<i64>().map_err(|_| zla())?
+    } else {
+        let p = arg.parse::<i64>().map_err(|_| zla())?;
+        if !(0..=100).contains(&p) {
+            return Err(zla());
+        }
+        p
+    };
+    let nowa = nowa.clamp(0, 100) as u32;
+    ustaw(store, "glosnosc", Some(&nowa.to_string()))?;
+    Ok(nowa)
+}
+
+// ── stan grania (atomy w bąblu strumienia) ──────────────────────────────
+
+/// Ten sam wybór co `Strumien::otworz` (pierwszy bąbel o etykiecie).
+fn babel_strumienia(store: &Store) -> Option<BubbleId> {
+    store
+        .bubble_ids()
+        .into_iter()
+        .find(|b| store.bubble_label(*b).as_deref() == Some(BABEL_STRUMIENIA))
+}
+
+/// Co gra: atom `grane` (stacja, adresy, opis) i `tytul` z ICY.
+#[derive(Debug, Default, PartialEq)]
+pub struct Grane {
+    pub stacja: String,
+    pub adres: String,
+    pub playlista: Option<String>,
+    pub tytul: Option<String>,
+    /// Bąbel strumienia jest korzeniem (strumień otwarty).
+    pub otwarte: bool,
+}
+
+pub fn grane(store: &Store) -> Option<Grane> {
+    let b = babel_strumienia(store)?;
+    let aid = zwiazany(store, b, "grane")?;
+    Some(Grane {
+        stacja: pole_uzyte(store, aid, "stacja=")?,
+        adres: pole(store, aid, "adres=").unwrap_or_default(),
+        playlista: pole(store, aid, "playlista=").filter(|p| !p.is_empty()),
+        tytul: zwiazany(store, b, "tytul").and_then(|t| pole_uzyte(store, t, "tytul=")),
+        otwarte: store.is_root(b),
+    })
+}
+
+fn zapisz_grane(store: &Store, stacja: &str, info: &karmazyn_radio::Info) -> Result<BubbleId, String> {
+    let b = babel_strumienia(store).ok_or("radio: strumień bez bąbla")?;
+    // tytuł poprzedniej stacji nie może zostać przy nowej
+    store.unbind(b, "tytul");
+    let payload = format!(
+        "stacja={stacja}\nadres={}\nplaylista={}\nnazwa={}\nbitrate={}\n",
+        info.adres,
+        info.playlista.as_deref().unwrap_or(""),
+        info.nazwa.as_deref().unwrap_or(""),
+        info.bitrate.unwrap_or(0)
+    );
+    zapisz(store, b, "grane", "grane", payload)?;
+    Ok(b)
+}
+
+/// Uchwyt odtwarzacza, jeśli gra radio (nie `dzwiek sinus`).
+fn gra_radio(app: &crate::App) -> bool {
+    app.dzwiek.borrow().as_ref().is_some_and(|g| g.strumien() == STRUMIEN)
+}
+
+// ── polecenie ───────────────────────────────────────────────────────────
 
 /// `radio …` w shellu.
 pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
@@ -174,7 +291,7 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
         "lista" => {
             let v = stacje(&app.store);
             if v.is_empty() {
-                println!("radio: brak stacji (radio dodaj <nazwa> http://…)");
+                println!("radio: brak stacji (radio dodaj <nazwa> http://… · radio szukaj <tekst>)");
             }
             for (i, (n, a)) in v.iter().enumerate() {
                 println!("{:>3}. {n}  {a}", i + 1);
@@ -187,16 +304,13 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
         },
         "szukaj" => {
             let tekst = parts[2..].join(" ");
-            match crate::radio_katalog::szukaj(&app.store, &tekst) {
-                Ok((v, pominiete, lustro)) => {
-                    for (i, w) in v.iter().enumerate() {
-                        println!("{}", w.linia(i + 1));
-                    }
-                    let pom = if pominiete > 0 { format!(", pominięte {pominiete} (https albo nie MP3)") } else { String::new() };
-                    Ok(format!("{} wyników z {lustro}{pom} — radio graj w<nr> · radio dodaj <nazwa> w<nr>", v.len()))
+            crate::radio_katalog::szukaj(&app.store, &tekst).map(|(v, pominiete, lustro)| {
+                for (i, w) in v.iter().enumerate() {
+                    println!("{}", w.linia(i + 1));
                 }
-                Err(e) => Err(e),
-            }
+                let pom = if pominiete > 0 { format!(", pominięte {pominiete} (https albo nie MP3)") } else { String::new() };
+                format!("{} wyników z {lustro}{pom} — radio graj w<nr> · radio dodaj <nazwa> w<nr>", v.len())
+            })
         }
         "wyniki" => {
             let v = crate::radio_katalog::wyniki(&app.store);
@@ -219,27 +333,22 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
         },
         "graj" => match parts.get(2) {
             Some(k) => graj(app, k),
-            None => Err("usage: radio graj <nr|nazwa|http://…>".into()),
+            None => Err("usage: radio graj <nr|nazwa|w<nr>|http://…>".into()),
         },
         "stop" => {
-            let sesja = app.radio.borrow_mut().take();
-            match (sesja, app.dzwiek.borrow_mut().take()) {
-                (Some(s), Some(g)) => g.zatrzymaj().map(|st| format!("{} zatrzymane po {} ms", s.stacja, st.zagrane_ms)),
-                _ => Ok("cisza".into()),
+            if gra_radio(app) {
+                let g = app.dzwiek.borrow_mut().take().expect("gra radio");
+                let stacja = grane(&app.store).map(|g| g.stacja).unwrap_or_else(|| "radio".into());
+                g.zatrzymaj().map(|st| format!("{stacja} zatrzymane po {} ms", st.zagrane_ms))
+            } else {
+                Ok("cisza".into())
             }
         }
         "stan" => Ok(stan(app)),
         "glosnosc" | "głośność" => match parts.get(2) {
             None => Ok(format!("głośność {}", glosnosc(&app.store))),
-            Some(a) => ustaw_glosnosc(&app.store, a).map(|p| {
-                // grające radio słyszy zmianę od następnej porcji (20 ms)
-                if app.radio.borrow().is_some() {
-                    if let Some(g) = app.dzwiek.borrow().as_ref() {
-                        g.glosnosc().ustaw(p);
-                    }
-                }
-                format!("głośność {p}")
-            }),
+            // grające radio czyta atom samo, co porcję
+            Some(a) => ustaw_glosnosc(&app.store, a).map(|p| format!("głośność {p}")),
         },
         _ => Err("usage: radio [lista] | radio szukaj <tekst> | radio wyniki | radio dodaj <nazwa> <url|w<nr>> | radio usun <nr|nazwa> | radio graj <nr|nazwa|w<nr>|url> | radio stop | radio stan | radio glosnosc [0-100|+N|-N] | radio katalog [host[:port]|-]".into()),
     };
@@ -256,7 +365,7 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
 }
 
 fn graj(app: &crate::App, kto: &str) -> Result<String, String> {
-    use karmazyn_dzwiek::odtwarzacz::{Odtwarzacz, Ustawienia};
+    use karmazyn_dzwiek::odtwarzacz::{Glosnosc, Odtwarzacz, Ustawienia};
     use karmazyn_dzwiek::zrodlo::{Mp3, Zrodlo};
 
     let (stacja, adres) = if kto.contains("://") {
@@ -270,7 +379,6 @@ fn graj(app: &crate::App, kto: &str) -> Result<String, String> {
         let _ = crate::disk::load_modules();
     }
     // poprzedni dźwięk oddaje urządzenie, zanim otworzy je nowy
-    app.radio.borrow_mut().take();
     if let Some(g) = app.dzwiek.borrow_mut().take() {
         let _ = g.zatrzymaj();
     }
@@ -286,38 +394,43 @@ fn graj(app: &crate::App, kto: &str) -> Result<String, String> {
     let f = zrodlo.format();
     let out = karmazyn_dzwiek::wyjscie::systemowe(f)?;
     let ust = Ustawienia { atomow_na_epoke: 0, ..Ustawienia::default() };
-    let o = Odtwarzacz::new(&app.store, LABEL, Box::new(zrodlo), out, ust)?;
-    o.glosnosc().ustaw(glosnosc(&app.store));
+    let mut o = Odtwarzacz::new(&app.store, STRUMIEN, Box::new(zrodlo), out, ust)?;
+    // stan grania = atomy w bąblu strumienia (otwartym przez Odtwarzacz::new)
+    let b = zapisz_grane(&app.store, &stacja, &info)?;
+    let st = app.store.clone();
+    tytul.przy_zmianie(move |t| {
+        let _ = zapisz(&st, b, "tytul", "tytul", format!("tytul={t}\n"));
+    });
+    // głośność: atom `glosnosc` czytany co porcję (bąbel ustawień ustalony raz)
+    let st = app.store.clone();
+    let u = ustawienia(&app.store);
+    o.ustaw_glosnosc(Glosnosc::z(move || glosnosc_w(&st, Some(u))));
     *app.dzwiek.borrow_mut() = Some(o.graj_w_tle());
     let nazwa = info.nazwa.as_deref().map(|n| format!(" «{n}»")).unwrap_or_default();
     let br = info.bitrate.map(|b| format!(", {b} kb/s")).unwrap_or_default();
     let z_listy = if info.playlista.is_some() { ", z playlisty" } else { "" };
-    let linia = format!("gra {stacja}{nazwa} ({}{br}{z_listy})", f.opis());
-    *app.radio.borrow_mut() = Some(Sesja { stacja, info, tytul });
-    Ok(linia)
+    Ok(format!("gra {stacja}{nazwa} ({}{br}{z_listy})", f.opis()))
 }
 
 fn stan(app: &crate::App) -> String {
-    let radio = app.radio.borrow();
-    let Some(s) = radio.as_ref() else {
+    // uchwyt wątku mówi tylko, czy nośnik jeszcze gra; resztę mówi Store
+    let dzwiek = app.dzwiek.borrow();
+    let Some(g) = dzwiek.as_ref().filter(|g| g.strumien() == STRUMIEN) else {
         return "cisza".into();
     };
-    let tytul = s.tytul.teraz().unwrap_or_else(|| "-".into());
-    let gra = match app.dzwiek.borrow().as_ref() {
-        Some(g) => {
-            let st = g.stan();
-            let ile = format!("{} ms, atomów {}, w kolejce {}, ciepłych {}", st.zagrane_ms, st.zagrane_atomy, st.w_kolejce, st.cieple);
-            match g.wynik() {
-                None => format!("gra: {ile}"),
-                Some(Ok(())) => format!("koniec strumienia: {ile}"),
-                Some(Err(e)) => format!("błąd: {e}"),
-            }
-        }
-        None => "zatrzymane".into(),
+    let Some(s) = grane(&app.store) else {
+        return "cisza".into();
     };
-    let glos = app.dzwiek.borrow().as_ref().map_or(glosnosc(&app.store), |g| g.glosnosc().procent());
-    let lista = s.info.playlista.as_deref().map(|p| format!(" (z {p})")).unwrap_or_default();
-    format!("{} — tytuł: {tytul}; {gra}; głośność {glos}; {}{lista}", s.stacja, s.info.adres)
+    let st = g.stan();
+    let ile = format!("{} ms, atomów {}, w kolejce {}, ciepłych {}", st.zagrane_ms, st.zagrane_atomy, st.w_kolejce, st.cieple);
+    let gra = match g.wynik() {
+        None => format!("gra: {ile}"),
+        Some(Ok(())) => format!("koniec strumienia: {ile}"),
+        Some(Err(e)) => format!("błąd: {e}"),
+    };
+    let tytul = s.tytul.unwrap_or_else(|| "-".into());
+    let lista = s.playlista.map(|p| format!(" (z {p})")).unwrap_or_default();
+    format!("{} — tytuł: {tytul}; {gra}; głośność {}; {}{lista}", s.stacja, g.glosnosc(), s.adres)
 }
 
 #[cfg(test)]
@@ -350,18 +463,96 @@ mod tests {
         assert!(dodaj(&s, "zla nazwa", "http://h/").is_err());
         assert!(dodaj(&s, "7", "http://h/").is_err());
         assert!(dodaj(&s, "w3", "http://h/").is_err());
-        assert!(dodaj(&s, "a:b", "http://h/").is_err());
+        assert!(dodaj(&s, "x", "https://h/").unwrap_err().contains("TLS"));
+        // atom innego rodzaju związany w korzeniu nie jest stacją
+        let obcy = s.atom_new("notatka", "x", T_INIT);
+        s.atom_set_guest(obcy, 0, Some(b"adres=http://h/\n".to_vec()));
+        s.bind(root(&s), "notatka", obcy).unwrap();
+        assert_eq!(stacje(&s).len(), 1);
+    }
 
-        // głośność: atom w korzeniu, nie stacja; względna i przycięta
-        let przed = stacje(&s).len();
+    #[test]
+    fn uzycie_grzeje_proba_nosnika_nie() {
+        let s = Store::new(true);
+        dodaj(&s, "a", "http://h/").unwrap();
+        ustaw_glosnosc(&s, "50").unwrap();
+        let stacja = zwiazany(&s, root(&s), "a").unwrap();
+        let glos = zwiazany(&s, ustawienia(&s), "glosnosc").unwrap();
+        for _ in 0..30 {
+            s.tick();
+        }
+        let t0 = (s.get_atom_t(stacja).unwrap(), s.get_atom_t(glos).unwrap());
+        // odtwarzacz próbkuje głośność: T bez zmian
+        let u = ustawienia(&s);
+        for _ in 0..100 {
+            let _ = glosnosc_w(&s, Some(u));
+        }
+        assert_eq!(s.get_atom_t(glos).unwrap(), t0.1);
+        // lista stacji i `radio glosnosc` to użycie: grzeją
+        let _ = stacje(&s);
+        let _ = glosnosc(&s);
+        assert!(s.get_atom_t(stacja).unwrap() > t0.0);
+        assert!(s.get_atom_t(glos).unwrap() > t0.1);
+    }
+
+    #[test]
+    fn glosnosc_w_bablu_ustawien() {
+        let s = Store::new(true);
+        dodaj(&s, "a", "http://h/").unwrap();
         assert_eq!(glosnosc(&s), 100);
         assert_eq!(ustaw_glosnosc(&s, "40").unwrap(), 40);
         assert_eq!(ustaw_glosnosc(&s, "+15").unwrap(), 55);
         assert_eq!(ustaw_glosnosc(&s, "-80").unwrap(), 0);
         assert_eq!(ustaw_glosnosc(&s, "+500").unwrap(), 100);
         assert!(ustaw_glosnosc(&s, "101").is_err() && ustaw_glosnosc(&s, "głośno").is_err());
-        assert_eq!(glosnosc(&s), 100);
-        assert_eq!(stacje(&s).len(), przed);
-        assert!(dodaj(&s, "x", "https://h/").unwrap_err().contains("TLS"));
+        // ustawienia nie mieszają się ze stacjami i przeżywają epoki (reach)
+        assert_eq!(stacje(&s).len(), 1);
+        assert!(s.bubble_bindings(root(&s)).unwrap().iter().all(|(n, _)| n == "a"));
+        ustaw_glosnosc(&s, "30").unwrap();
+        for _ in 0..200 {
+            s.tick();
+        }
+        assert_eq!(glosnosc(&s), 30);
+        // odtwarzacz czyta atom: zmiana inną drogą niż polecenie też działa
+        let u = ustawienia(&s);
+        let st = s.clone();
+        let g = karmazyn_dzwiek::odtwarzacz::Glosnosc::z(move || glosnosc_w(&st, Some(u)));
+        let aid = zwiazany(&s, u, "glosnosc").unwrap();
+        s.atom_set_guest(aid, 0, Some(b"wartosc=70\n".to_vec()));
+        assert_eq!(g.procent(), 70);
+        ustaw(&s, "glosnosc", None).unwrap();
+        assert_eq!(g.procent(), 100, "odpięte = domyślna");
+    }
+
+    #[test]
+    fn grane_zyje_z_babelem_strumienia() {
+        use karmazyn_dzwiek::{strumien::Strumien, Format};
+        let s = Store::new(true);
+        let st = Strumien::otworz(&s, STRUMIEN, Format::CD).unwrap();
+        let info = karmazyn_radio::Info {
+            adres: "http://r.test/s".into(),
+            playlista: Some("http://r.test/l.pls".into()),
+            ..Default::default()
+        };
+        let b = zapisz_grane(&s, "jazz", &info).unwrap();
+        zapisz(&s, b, "tytul", "tytul", "tytul=Utwór\n".into()).unwrap();
+        let g = grane(&s).unwrap();
+        assert_eq!((g.stacja.as_str(), g.tytul.as_deref(), g.otwarte), ("jazz", Some("Utwór"), true));
+        assert_eq!(g.playlista.as_deref(), Some("http://r.test/l.pls"));
+        // nowa stacja nie dziedziczy tytułu
+        zapisz_grane(&s, "rock", &karmazyn_radio::Info::default()).unwrap();
+        assert_eq!(grane(&s).unwrap().tytul, None);
+        // osiągalne, dopóki strumień otwarty
+        for _ in 0..200 {
+            s.tick();
+        }
+        assert_eq!(grane(&s).unwrap().stacja, "rock");
+        // koniec strumienia: bąbel nie jest korzeniem, stan stygnie i znika
+        st.zamknij();
+        assert!(!grane(&s).unwrap().otwarte);
+        for _ in 0..200 {
+            s.tick();
+        }
+        assert!(grane(&s).is_none());
     }
 }

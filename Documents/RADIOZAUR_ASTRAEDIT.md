@@ -118,6 +118,17 @@ radio stan            stacja, tytuł z ICY, w kolejce, ciepłe ramki
 - Shell: `radio [lista]`, `radio dodaj <nazwa> <url>`, `radio usun <nr|nazwa>`, `radio graj <nr|nazwa|url>`, `radio stop`, `radio stan`. Stacja = atom `stacja` w korzeniu `radio`; ramki w bąblu `dzwiek:radio`. `radio graj` czeka na połączenie i pierwszą ramkę (do 15 s), potem gra w tle. `dzwiek stop` zatrzymuje też radio.
 - **Katalog stacji jak w Radiozaurze** (gałąź `feat/radio-katalog`): `radio szukaj <tekst>` pyta Radio-Browser (`/json/stations/search`, sortowanie po głosach, `hidebroken`, tylko `codec=MP3` i `is_https=false`, bo bez TLS). Lustra z `/json/servers` na `all.api.radio-browser.info` (tylko `*.api.radio-browser.info`, najwyżej 4, pamięć sesji 12 h), awaryjnie de1/nl1/at1/de2. Wyniki = atomy `wynik` w korzeniu `radio:wyniki` (`w1`, `w2`…): osiągalne, dopóki są bieżącą odpowiedzią; nowe wyszukiwanie odpina stare. `radio graj w3`, `radio dodaj <nazwa> w3`, `radio wyniki`. Własne lustro katalogu: `radio katalog <host[:port]>` (atom `:katalog` w korzeniu `radio`), `-` wraca do Radio-Browser. `karmazyn_radio::pobierz` (cała treść z limitem) i `katalog` (adresy zapytań); JSON czyta shell (`radio_katalog.rs`). Na hoście sprawdzone z prawdziwym katalogiem (20 stacji jazz z `fi1.api.radio-browser.info`).
 - **Playlisty i głośność** (gałąź `feat/radio-r2`): `radio graj` rozwija playlistę M3U/PLS (po typie treści albo rozszerzeniu `.m3u`/`.pls`, plik ≤ 64 KiB, ≤ 8 adresów `http://` próbowanych po kolei, jeden poziom; HLS i same `https` — czytelna odmowa). `radio glosnosc [0–100|+N|-N]`: atom `:glosnosc` w korzeniu `radio` (trwały), krzywa sześcienna jak w mpv, działa na wyjściu po ≤ 20 ms — atomy PCM w Store zostają nietknięte (`odtwarzacz::Glosnosc`, `Gra::glosnosc`).
+- **Radio na bąblach (przegląd zgodności z KANON, 2026-12-28).** Wszystko, co radio wie, jest atomami w Store; pamięć PID 1 trzyma tylko uchwyt wątku nośnika (`App::dzwiek`, `Gra::strumien`):
+
+  | Bąbel | Korzeń? | Atomy | Reach = czy |
+  |-------|---------|-------|-------------|
+  | `radio` | tak | `stacja` (rodzaj `s`, nie prefiks nazwy) | jest na liście |
+  | `radio:ustawienia` | tak | `glosnosc`, `katalog` | ustawione |
+  | `lustra` (dziecko ustawień) | nie | `lustra` | — żyje tylko T |
+  | `radio:wyniki` | tak | `wynik` jako `w1…` | bieżąca odpowiedź |
+  | `dzwiek:radio` | gdy gra | ramki PCM, `grane`, `tytul` | strumień otwarty |
+
+  Poprawione odstępstwa: stan grania i tytuł ICY były w pamięci PID 1 (teraz atomy `grane`/`tytul`, tytuł pisze hak `Tytul::przy_zmianie`); głośność miała dwie prawdy (teraz odtwarzacz czyta atom co porcję przez `Glosnosc::z`, zmiana atomu dowolną drogą słychać po ≤ 20 ms); lista luster była `static` z zegarem 12 h (teraz atom żyjący T); ustawienia leżały między stacjami pod prefiksem `:`; odczyt z polecenia nie grzał (teraz grzeje jak `lookup`, próbkowanie głośności przez odtwarzacz — nie); odczyt pamięci DNS tworzył bąble. Na żywym Store: po 60 epokach osiągalne atomy radia są retained TOMB i działają, nieosiągalny wpis DNS zniknął w vacuum.
 - Na R2 zostało: servitor `radio` (stan i tytuł jako atomy, ponowne połączenie po zerwaniu), skóra Lua, zgłaszanie kliknięć do katalogu (`/json/url/<uuid>`). Lista stacji domyślnych czeka na decyzję (§6 pkt 3).
 
 ## 3. Dźwięk na płycie
