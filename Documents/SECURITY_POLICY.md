@@ -112,7 +112,7 @@ Polecenie `ochrona` pokazuje tryb i każde osłabienie z opisem. Linia startowa 
 | `KARMAZYN_LUA_BUDGET` | `0` | gość Lua bez limitu instrukcji |
 | `KARMAZYN_LUA_MEM_MB` | `0` | gość Lua bez limitu sterty |
 
-**Nie są osłabieniem:** `KARMAZYN_DNS` i serwer z `net dns serwer` (atom `resolver`). Odpowiedź DNS nie jest uwierzytelniona i nie daje zaufania: tunel Cynober przypina klucz węzła pod nazwą (`host:port`), więc podmieniony adres kończy się odrzuconym podpisem albo pytaniem TOFU, nie cichym połączeniem. Parser odpowiedzi (`dns.rs`) jest bez `unsafe`, z limitem skoków kompresji i bez alokacji z liczników nagłówka.
+**Nie są osłabieniem:** `KARMAZYN_DNS` i serwer z `net dns serwer` (atom `resolver`). Odpowiedź DNS nie jest uwierzytelniona i nie daje zaufania: tunel Cynober przypina klucz węzła pod nazwą (`host:port`), więc podmieniony adres kończy się odrzuconym podpisem albo pytaniem TOFU, nie cichym połączeniem (§4).
 
 W trybie ścisłym PSK, profil i `server_pk` przychodzą tylko z zapieczętowanego profilu (`client.kafx`), a hasło klucza tylko z klawiatury.
 
@@ -129,6 +129,8 @@ Uwaga: tryb ścisły chroni przed osłabieniem przez **dopisanie** zmiennej. Kto
 - **Pamięć PID 1**: klucz główny po odblokowaniu leży w RAM; brak ochrony przed zrzutem pamięci przez jądro albo DMA.
 - **Wolne bloki ext4** (Z7).
 - **DHCP**: brak uwierzytelnienia (Z3) — możliwa odmowa usługi, nie przejęcie tunelu.
+- **DNS** (`dns.rs`): odpowiedzi bez uwierzytelnienia (bez DNSSEC). Podmieniony adres nie przejmuje tunelu Cynober (klucz węzła przypięty pod nazwą), ale może skierować radio na obcy serwer. Parser: limit skoków kompresji, bez alokacji z liczników, test przekłamań.
+- **Radio** (`karmazyn_radio`, `radio graj`): HTTP bez TLS i bez uwierzytelnienia serwera — treść strumienia (dźwięk, tytuł ICY) może podmienić każdy na drodze. Nic z niej nie jest wykonywane ani zapisywane w świecie poza adresem stacji, który wpisał użytkownik. Dane od serwera mają limity przed alokacją (nagłówki 16 KiB, linia `chunked` 1 KiB, blok ICY ≤ 4080 B, `icy-metaint` ≤ 256 KiB, tytuł 200 znaków bez znaków sterujących), dekoder MP3 jest bez `unsafe` i odporny na uszkodzone ramki; dekodowanie idzie w wątku odtwarzacza, nie w pętli konsoli. `https://` jest odrzucane czytelnie (TLS: krok R3).
 - **Nieaudytowane**: `holo/holoPhiHss.c`, `holo_lsm.c` (netlink), serwer DBase, `toolchain/kcc`. Moduł HSL (`holo_hsl.ko`) nie ma podpisu Alpine i oznacza jądro jako tainted.
 - **Host budowy** (Windows, toolchain Rust) jest zaufany.
 

@@ -10,7 +10,17 @@
 # Przebieg 2 (negatywny): bez karty `dzwiek sinus` = czytelny błąd, PID 1 żyje
 # (`lua return 6*7` = 42).
 #
+# -Radio (krok R1): tylko przebieg radia. Sieć użytkownika QEMU + karta;
+# na hoście atrapa DNS (dns_atrapa.py: radio.test → 10.0.2.2) i atrapa stacji
+# (radio_atrapa.py: 302 → strumień MP3 z ICY, ton 440 Hz z
+# native/karmazyn_radio/tests/dane/ton440.mp3 w pętli). Na serialu:
+# net dns serwer · radio dodaj atrapa http://radio.test:<port>/stacja · radio
+# · radio graj atrapa · lua (konsola odpowiada) · radio stan (tytuł ICY) ·
+# radio stop · https (odmowa: TLS) · 404 · lua. Nagranie: ton 440 +-10 Hz,
+# łącznie >= 3 s. Wynik QEMU_AUDIO_RADIO_OK.
+#
 # Exit 0 = PASS, 1 = FAIL, 2 = brak qemu albo ISO (najpierw scripts\build_linux_shell.ps1).
+param([switch]$Radio)
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $iso = Join-Path $Repo "out\KarmazynOS.iso"
@@ -47,6 +57,7 @@ function Connect-Tcp([int]$port, [int]$seconds) {
 # Jeden rozruch: kroki @{ expect = regex; send = linia; wait = s }; wysyła
 # linię, gdy serial pokaże regex (po `wait` sekundach, jeśli podane). Na końcu `quit` przez monitor QEMU (plik WAV dostaje
 # poprawny nagłówek przy zamknięciu). Zwraca tekst serialu.
+$script:NetArgs = @("-net", "none")
 function Invoke-Board([string[]]$extra, [object[]]$steps, [string]$doneRegex, [int]$seconds) {
     $sport = 45460
     $mport = 45461
@@ -59,11 +70,10 @@ function Invoke-Board([string[]]$extra, [object[]]$steps, [string]$doneRegex, [i
         "-no-reboot",
         "-display", "none",
         "-vga", "none",
-        "-net", "none",
         "-chardev", "socket,id=ser,host=127.0.0.1,port=${sport},server=on,wait=off",
         "-serial", "chardev:ser",
         "-monitor", "tcp:127.0.0.1:${mport},server=on,wait=off"
-    ) + $extra
+    ) + $script:NetArgs + $extra
     $proc = Start-Process -FilePath $qemu -ArgumentList $args -PassThru -NoNewWindow -RedirectStandardError $err
     $client = $null
     $text = ""
@@ -158,6 +168,66 @@ function Measure-Wav([string]$path) {
         $cur = if ($w.glosne) { @{ n = 1; hz = $w.hz; suma = $w.hz } } else { $null }
     }
     return $segs
+}
+
+function Get-FreePort {
+    $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $l.Start(); $p = $l.LocalEndpoint.Port; $l.Stop(); return $p
+}
+
+if ($Radio) {
+    $wav = Join-Path $Repo "out\karmazyn-radio.wav"
+    if (Test-Path $wav) { Remove-Item $wav -Force }
+    $dnsPort = Get-FreePort
+    $httpPort = Get-FreePort
+    $mp3 = Join-Path $Repo "native\karmazyn_radio\tests\dane\ton440.mp3"
+    $dnsSrv = Start-Process -FilePath "python" -ArgumentList "`"$(Join-Path $PSScriptRoot 'dns_atrapa.py')`" $dnsPort" -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $env:TEMP "karmazyn_radio_dns_$PID.txt")
+    $radioSrv = Start-Process -FilePath "python" -ArgumentList "`"$(Join-Path $PSScriptRoot 'radio_atrapa.py')`" $httpPort `"$mp3`"" -PassThru -NoNewWindow -RedirectStandardOutput (Join-Path $env:TEMP "karmazyn_radio_http_$PID.txt")
+    $script:NetArgs = @("-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0")
+    $stepsR = @(
+        @{ expect = 'k\$ '; send = "net dns serwer 10.0.2.2:$dnsPort" },
+        @{ expect = 'net dns serwer: '; send = "radio dodaj atrapa http://radio.test:$httpPort/stacja" },
+        @{ expect = 'radio: atrapa = '; send = "radio" },
+        @{ expect = '1\. atrapa'; send = "radio graj atrapa" },
+        @{ expect = 'radio: [^\r\n]+'; send = "lua return 6*7" },
+        @{ expect = '(?m)^42\s*$'; send = "radio stan"; wait = 6 },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio stop"; wait = 1 },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio graj https://radio.test/s" },
+        @{ expect = 'radio: [^\r\n]+'; send = "radio graj http://radio.test:$httpPort/brak" },
+        @{ expect = 'radio: [^\r\n]+'; send = "lua return 7*8" }
+    )
+    $audio = @("-audiodev", "wav,id=snd0,path=$wav", "-device", "virtio-sound-pci,audiodev=snd0")
+    try {
+        $tR = Invoke-Board $audio $stepsR '(?m)^56\s*$' 180
+    } finally {
+        foreach ($p in @($dnsSrv, $radioSrv)) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+    }
+    Write-Host "=== radio ==="
+    Write-Host $tR
+    $fail = @()
+    if ($tR -notmatch "radio: atrapa = http://radio\.test:$httpPort/stacja") { $fail += "stacja nie dodana" }
+    if ($tR -notmatch 'radio: gra atrapa «Atrapa FM» \(44100x\d, 64 kb/s\)') { $fail += "radio nie ruszyło (przekierowanie, ICY, MP3)" }
+    if ($tR -notmatch '(?m)^42\s*$') { $fail += "konsola nie odpowiada, gdy gra radio" }
+    if ($tR -notmatch 'radio: atrapa — tytuł: Ton 440 Hz; gra: \d+ ms') { $fail += "radio stan bez tytułu ICY albo nie gra" }
+    if ($tR -notmatch "http://radio\.test:$httpPort/strumien") { $fail += "brak adresu po przekierowaniu" }
+    if ($tR -notmatch 'radio: atrapa zatrzymane po \d+ ms') { $fail += "radio stop nie zatrzymał" }
+    if ($tR -notmatch 'radio: [^\r\n]*https wymaga TLS') { $fail += "https bez czytelnej odmowy" }
+    if ($tR -notmatch 'radio: [^\r\n]*/brak: HTTP 404') { $fail += "404 bez czytelnego błędu" }
+    if ($tR -notmatch '(?m)^56\s*$') { $fail += "PID 1 nie odpowiada po radiu" }
+    if (-not (Test-Path $wav)) {
+        $fail += "QEMU nie zapisał $wav"
+    } else {
+        $segs = @(Measure-Wav $wav)
+        $suma = 0.0
+        foreach ($m in $segs) {
+            Write-Host ("WAV: {0} Hz x{1}, odcinek {2:N2} s, częstotliwość {3:N1} Hz" -f $m.rate, $m.ch, $m.sekundy, $m.hz)
+            if ([Math]::Abs($m.hz - 440) -le 10) { $suma += $m.sekundy }
+        }
+        if ($suma -lt 3) { $fail += ("tonu 440 Hz w nagraniu {0:N2} s zamiast >= 3 s" -f $suma) }
+    }
+    if ($fail.Count -eq 0) { Write-Host "QEMU_AUDIO_RADIO_OK"; exit 0 }
+    foreach ($f in $fail) { Write-Host "FAIL: $f" }
+    exit 1
 }
 
 # --- przebieg 1: karta virtio-sound, wyjście do pliku

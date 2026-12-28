@@ -439,6 +439,10 @@ name = "karmazyn_mp3"
 version = "0.1.0"
 
 [[package]]
+name = "karmazyn_radio"
+version = "0.1.0"
+
+[[package]]
 name = "karmazyn_shell"
 version = "0.3.3"
 dependencies = [
@@ -448,6 +452,7 @@ dependencies = [
  "karmazyn_kafd",
  "karmazyn_lisp",
  "karmazyn_lua",
+ "karmazyn_radio",
  "karmazyn_substrate",
  "kcc",
  "libc",

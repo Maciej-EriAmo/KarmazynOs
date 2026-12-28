@@ -44,6 +44,7 @@ cd C:\Users\drwis\KarmazynOs
 .\boot\linux\qemu_net.ps1 -Dhcp          # jądro wprost, KARMAZYN_NET=dhcp, odnowienie (KARMAZYN_DHCP_T1=6), @wait
 .\boot\linux\qemu_security.ps1           # tryb zwykły / ścisły / nieznany = ścisły, te same osłabienia
 .\boot\linux\qemu_audio.ps1              # virtio-sound → WAV: dzwiek sinus 440 Hz z płyty; bez karty czytelny błąd
+.\boot\linux\qemu_audio.ps1 -Radio       # radio graj: atrapa DNS + stacja HTTP/ICY z MP3 440 Hz → WAV, tytuł ICY
 .\boot\linux\qemu_agent.ps1              # agent pytaj/czytaj ↔ Karmin_DB ↔ listener Karmin_Ae (mock LLM); -Forger = podróbka odrzucona
 .\native\stage2_verify.ps1               # bramka shella (bąble po @etykiecie)
 python native\karmazyn_kafd\cross\cross_check.py      # KAFD/KAFX/świat/WorldLog vs DBase
@@ -63,6 +64,8 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 - Gałąź `feat/dns`: nazwy rozwiązuje PID 1 (`native/karmazyn_shell/src/dns.rs`, RFC 1035, A po UDP, CNAME, NXDOMAIN; parser bez `unsafe`, z limitem skoków kompresji, test przekłamań). Serwery: atom `resolver` w korzeniu `net` → `KARMAZYN_DNS` → `dns=` dzierżawy. Pamięć podręczna = atomy w bąblu `dns` (dziecko `net`, nie korzeń): żyją T, nie idą na dysk, TTL ogranicza. `Client::connect_resolved` w `karmazyn_cynober` (pin pod nazwą). `grub.cfg`: `KARMAZYN_DNS=10.0.2.3`. Atrapa `boot/linux/dns_atrapa.py`.
 - Zielone na płycie z tej gałęzi: `qemu_net` (KARMAZYN_DNS, serwer w świecie, A, CNAME, pamięć, NXDOMAIN, `db connect karmin.test`), `qemu_net -Dhcp` (serwer z dzierżawy), `qemu_disk`, `qemu_serial`; `cargo test` shell (55) i cynober.
 - Odblokowane: R1 radia (HTTP/ICY po nazwie stacji).
+
+**R1 radia** (gałąź `feat/radio-r1`, na `feat/dns`): crate `native/karmazyn_radio` (HTTP/1.1, przekierowania, chunked, ICY, limity na danych serwera, test losowych danych), `Mp3::z_czytnika` w `karmazyn_dzwiek`, polecenie `radio` w shellu (stacje = atomy w korzeniu `radio`). Bramka `qemu_audio.ps1 -Radio` → `QEMU_AUDIO_RADIO_OK` (pierwszy przebieg: 7,0 s tonu 439,8–440,0 Hz, tytuł `Ton 440 Hz`). Regresja na tej płycie: `qemu_audio`, `qemu_disk`, `qemu_serial`, `qemu_net` — PASS. CI: `cargo test` dla `karmazyn_radio`.
 
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 

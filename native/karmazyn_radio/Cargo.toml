@@ -1,0 +1,23 @@
+[package]
+name = "karmazyn_radio"
+version = "0.1.0"
+edition = "2021"
+authors = ["Maciej Mazur"]
+description = "KarmazynOS — minister radia: własny klient HTTP/1.1 i ICY dla strumieni (bez unsafe, bez obcych crate'ów)"
+license = "MIT"
+repository = "https://github.com/Maciej-EriAmo/KarmazynOs"
+
+[lib]
+name = "karmazyn_radio"
+
+[dependencies]
+# brak: gniazdo TCP z biblioteki standardowej; nazwę rozwiązuje wołający (PID 1: dns.rs)
+
+[dev-dependencies]
+# test całej drogi: HTTP/ICY → dekoder → PCM zgodne z plikiem
+karmazyn_mp3 = { path = "../karmazyn_mp3" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

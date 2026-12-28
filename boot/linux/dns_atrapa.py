@@ -2,6 +2,7 @@
 
 Płyta widzi ją pod 10.0.2.2:<port> (sieć użytkownika QEMU).
   karmin.test        A     10.0.2.2   TTL 60
+  radio.test         A     10.0.2.2   TTL 60 (qemu_audio.ps1 -Radio)
   alias.karmin.test  CNAME karmin.test (z kompresją) + A
   reszta             NXDOMAIN
 Tylko biblioteka standardowa. Kończy ją bramka.
@@ -10,7 +11,7 @@ import socket
 import struct
 import sys
 
-ZONE = {"karmin.test": "10.0.2.2"}
+ZONE = {"karmin.test": "10.0.2.2", "radio.test": "10.0.2.2"}
 ALIAS = {"alias.karmin.test": "karmin.test"}
 
 
