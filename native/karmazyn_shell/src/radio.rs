@@ -8,7 +8,8 @@
 //! i nie idą na dysk. Tytuł z metadanych ICY trzyma sesja (pamięć PID 1).
 //!
 //! `radio graj` czeka na połączenie i pierwszą ramkę (do ok. 15 s), potem
-//! gra w tle; konsola odpowiada. Servitor `radio` i skóra Lua — krok R2.
+//! gra w tle; konsola odpowiada. Lista stacji z katalogu Radio-Browser:
+//! `radio szukaj` (`radio_katalog.rs`). Servitor `radio` i skóra Lua — R2.
 
 use karmazyn_substrate::{AtomId, BubbleId, Store, T_INIT};
 use std::time::Duration;
@@ -26,7 +27,7 @@ pub struct Sesja {
     pub tytul: karmazyn_radio::Tytul,
 }
 
-fn find_root(store: &Store) -> Option<BubbleId> {
+pub(crate) fn find_root(store: &Store) -> Option<BubbleId> {
     store
         .bubble_ids()
         .into_iter()
@@ -34,7 +35,7 @@ fn find_root(store: &Store) -> Option<BubbleId> {
         .max()
 }
 
-fn root(store: &Store) -> BubbleId {
+pub(crate) fn root(store: &Store) -> BubbleId {
     find_root(store).unwrap_or_else(|| {
         let b = store.bubble_new(LABEL, None);
         store.set_root(b);
@@ -51,7 +52,8 @@ pub fn stacje(store: &Store) -> Vec<(String, String)> {
         .bubble_bindings(b)
         .unwrap_or_default()
         .into_iter()
-        .filter(|(_, a)| store.has_atom(*a))
+        // `:katalog` i inne ustawienia korzenia to nie stacje
+        .filter(|(n, a)| !n.starts_with(':') && store.has_atom(*a))
         .filter_map(|(n, a)| {
             let p = String::from_utf8(store.atom_payload(a)?).ok()?;
             let adres = p.lines().find_map(|l| l.strip_prefix("adres="))?.to_string();
@@ -67,17 +69,20 @@ fn sprawdz_nazwe(n: &str) -> Result<(), String> {
         && n.chars().count() <= MAX_NAZWA
         && n.chars().all(|c| !c.is_control() && !c.is_whitespace())
         && n.parse::<usize>().is_err()
-        && !n.contains("://");
+        && !n.contains(':')
+        && !(n.starts_with('w') && n[1..].parse::<usize>().is_ok());
     if ok {
         Ok(())
     } else {
-        Err(format!("{n:?}: nazwa stacji to jedno słowo do {MAX_NAZWA} znaków, nie liczba i nie adres"))
+        Err(format!("{n:?}: nazwa stacji to jedno słowo do {MAX_NAZWA} znaków, bez `:`, nie liczba i nie w<nr>"))
     }
 }
 
 pub fn dodaj(store: &Store, nazwa: &str, adres: &str) -> Result<String, String> {
     sprawdz_nazwe(nazwa)?;
-    let a = karmazyn_radio::Adres::parsuj(adres)?;
+    // `w3` = adres trzeciego wyniku `radio szukaj`
+    let z_wyniku = crate::radio_katalog::wynik(store, adres).map(|w| w.adres);
+    let a = karmazyn_radio::Adres::parsuj(z_wyniku.as_deref().unwrap_or(adres))?;
     let b = root(store);
     let payload = Some(format!("adres={a}\n").into_bytes());
     let istnieje: Option<AtomId> = store
@@ -99,8 +104,11 @@ pub fn dodaj(store: &Store, nazwa: &str, adres: &str) -> Result<String, String> 
     Ok(a.to_string())
 }
 
-/// Stacja po numerze albo nazwie.
+/// Stacja po numerze albo nazwie; `w<nr>` = wynik wyszukiwania.
 pub fn znajdz(store: &Store, kto: &str) -> Option<(String, String)> {
+    if let Some(w) = crate::radio_katalog::wynik(store, kto) {
+        return Some((w.nazwa, w.adres));
+    }
     let v = stacje(store);
     match kto.parse::<usize>() {
         Ok(n) if n >= 1 => v.get(n - 1).cloned(),
@@ -132,7 +140,35 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
         }
         "dodaj" => match (parts.get(2), parts.get(3), parts.len()) {
             (Some(n), Some(a), 4) => dodaj(&app.store, n, a).map(|a| format!("{n} = {a}")),
-            _ => Err("usage: radio dodaj <nazwa> http://host[:port]/ścieżka".into()),
+            _ => Err("usage: radio dodaj <nazwa> <http://host[:port]/ścieżka | w<nr>>".into()),
+        },
+        "szukaj" => {
+            let tekst = parts[2..].join(" ");
+            match crate::radio_katalog::szukaj(&app.store, &tekst) {
+                Ok((v, pominiete, lustro)) => {
+                    for (i, w) in v.iter().enumerate() {
+                        println!("{}", w.linia(i + 1));
+                    }
+                    let pom = if pominiete > 0 { format!(", pominięte {pominiete} (https albo nie MP3)") } else { String::new() };
+                    Ok(format!("{} wyników z {lustro}{pom} — radio graj w<nr> · radio dodaj <nazwa> w<nr>", v.len()))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        "wyniki" => {
+            let v = crate::radio_katalog::wyniki(&app.store);
+            for (i, w) in v.iter().enumerate() {
+                println!("{}", w.linia(i + 1));
+            }
+            Ok(format!("{} wyników", v.len()))
+        }
+        "katalog" => match parts.get(2).copied() {
+            None => Ok(match crate::radio_katalog::wlasne_lustro(&app.store) {
+                Some(l) => format!("katalog: {l} (radio katalog -: Radio-Browser)"),
+                None => format!("katalog: Radio-Browser ({})", karmazyn_radio::katalog::ODKRYWANIE),
+            }),
+            Some("-") => crate::radio_katalog::ustaw_lustro(&app.store, None).map(|l| format!("katalog: {l}")),
+            Some(l) => crate::radio_katalog::ustaw_lustro(&app.store, Some(l)).map(|l| format!("katalog: {l}")),
         },
         "usun" | "usuń" => match parts.get(2) {
             Some(k) => usun(&app.store, k).map(|n| format!("usunięto {n}")),
@@ -150,7 +186,7 @@ pub fn cmd(app: &crate::App, parts: &[&str]) -> crate::Outcome {
             }
         }
         "stan" => Ok(stan(app)),
-        _ => Err("usage: radio [lista] | radio dodaj <nazwa> <url> | radio usun <nr|nazwa> | radio graj <nr|nazwa|url> | radio stop | radio stan".into()),
+        _ => Err("usage: radio [lista] | radio szukaj <tekst> | radio wyniki | radio dodaj <nazwa> <url|w<nr>> | radio usun <nr|nazwa> | radio graj <nr|nazwa|w<nr>|url> | radio stop | radio stan | radio katalog [host[:port]|-]".into()),
     };
     match res {
         Ok(l) => {
@@ -254,6 +290,8 @@ mod tests {
 
         assert!(dodaj(&s, "zla nazwa", "http://h/").is_err());
         assert!(dodaj(&s, "7", "http://h/").is_err());
+        assert!(dodaj(&s, "w3", "http://h/").is_err());
+        assert!(dodaj(&s, "a:b", "http://h/").is_err());
         assert!(dodaj(&s, "x", "https://h/").unwrap_err().contains("TLS"));
     }
 }

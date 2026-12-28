@@ -4,9 +4,13 @@ Płyta widzi ją pod 10.0.2.2:<port> (albo radio.test przez dns_atrapa.py).
   /stacja    302 → /strumien
   /strumien  200, audio/mpeg, icy-metaint 8192, icy-name "Atrapa FM";
              plik MP3 w pętli, StreamTitle='Ton 440 Hz' co blok
+  /json/stations/search?…codec=MP3…  katalog jak Radio-Browser: jedna
+             stacja grywalna (http, MP3 → /stacja) i dwie do pominięcia
+             (https, AAC); bez codec=MP3 w zapytaniu — 400
   reszta     404
 Tylko biblioteka standardowa. Kończy ją bramka.
 """
+import json
 import socketserver
 import sys
 
@@ -31,6 +35,21 @@ class Stacja(socketserver.StreamRequestHandler):
         w = self.wfile
         if sciezka == "/stacja":
             w.write(b"HTTP/1.1 302 Found\r\nLocation: /strumien\r\nContent-Length: 0\r\n\r\n")
+            return
+        if sciezka.startswith("/json/stations/search?"):
+            if "codec=MP3" not in sciezka or "name=ton" not in sciezka:
+                w.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                return
+            host = f"radio.test:{self.server.server_address[1]}"
+            stacje = [
+                {"name": "Atrapa Ton", "url": f"http://{host}/stacja", "url_resolved": "",
+                 "countrycode": "PL", "codec": "MP3", "bitrate": 64},
+                {"name": "Tylko TLS", "url_resolved": "https://tls.test/s", "codec": "MP3", "bitrate": 128},
+                {"name": "AAC", "url_resolved": f"http://{host}/aac", "codec": "AAC", "bitrate": 64},
+            ]
+            tresc = json.dumps(stacje).encode()
+            w.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(tresc))
+            w.write(tresc)
             return
         if sciezka != "/strumien":
             w.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")

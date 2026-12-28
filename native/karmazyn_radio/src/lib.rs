@@ -12,6 +12,7 @@
 pub mod adres;
 pub mod http;
 pub mod icy;
+pub mod katalog;
 
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -69,6 +70,38 @@ pub fn polacz(
     rozwiaz: &dyn Fn(&str, u16) -> Result<SocketAddr, String>,
     czekanie: Duration,
 ) -> Result<Strumien, String> {
+    let (a, o, tcp) = otworz(adres, rozwiaz, czekanie, true)?;
+    strumien(a, o, tcp)
+}
+
+/// Cała treść odpowiedzi (np. JSON katalogu stacji), najwyżej `limit` bajtów.
+pub fn pobierz(
+    adres: &str,
+    rozwiaz: &dyn Fn(&str, u16) -> Result<SocketAddr, String>,
+    czekanie: Duration,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let (a, o, tcp) = otworz(adres, rozwiaz, czekanie, false)?;
+    let mut tresc = Vec::new();
+    // limit + 1: wiadomo, że odpowiedź była dłuższa, bez czytania całej
+    tresc_odpowiedzi(&o, tcp)
+        .take(limit as u64 + 1)
+        .read_to_end(&mut tresc)
+        .map_err(|e| format!("{a}: odczyt: {e}"))?;
+    if tresc.len() > limit {
+        return Err(format!("{a}: odpowiedź dłuższa niż {limit} B"));
+    }
+    Ok(tresc)
+}
+
+/// Połączenie, zapytanie, przekierowania. Zwraca adres końcowy, nagłówki
+/// odpowiedzi 200 i gniazdo ustawione na początku treści.
+fn otworz(
+    adres: &str,
+    rozwiaz: &dyn Fn(&str, u16) -> Result<SocketAddr, String>,
+    czekanie: Duration,
+    icy: bool,
+) -> Result<(Adres, http::Odpowiedz, TcpStream), String> {
     let mut a = Adres::parsuj(adres)?;
     for _ in 0..=MAX_PRZEKIEROWAN {
         let gniazdo = rozwiaz(&a.host, a.port)?;
@@ -76,11 +109,11 @@ pub fn polacz(
             .map_err(|e| format!("{}: połączenie: {e}", a.naglowek_host()))?;
         tcp.set_read_timeout(Some(czekanie)).map_err(|e| e.to_string())?;
         tcp.set_write_timeout(Some(czekanie)).map_err(|e| e.to_string())?;
-        tcp.write_all(&http::zapytanie(&a.naglowek_host(), &a.sciezka))
+        tcp.write_all(&http::zapytanie(&a.naglowek_host(), &a.sciezka, icy))
             .map_err(|e| format!("{}: zapis: {e}", a.naglowek_host()))?;
         let o = http::czytaj_naglowki(&mut tcp).map_err(|e| format!("{a}: {e}"))?;
         match o.status {
-            200 => return strumien(a, o, tcp),
+            200 => return Ok((a, o, tcp)),
             301 | 302 | 303 | 307 | 308 => {
                 let l = o.naglowek("location").ok_or_else(|| format!("{a}: HTTP {} bez Location", o.status))?;
                 a = a.dalej(l).map_err(|e| format!("przekierowanie: {e}"))?;
@@ -104,10 +137,7 @@ fn strumien(a: Adres, o: http::Odpowiedz, tcp: TcpStream) -> Result<Strumien, St
             .ok_or_else(|| format!("{a}: zły icy-metaint {m:?}"))?,
         None => 0,
     };
-    let chunked = o
-        .naglowek("transfer-encoding")
-        .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
-    let dlugosc = o.naglowek("content-length").and_then(|d| d.parse::<u64>().ok());
+    let chunked = czy_chunked(&o);
     let info = Info {
         adres: a.to_string(),
         nazwa: o.naglowek("icy-name").map(|s| icy::bezpieczny(s.as_bytes())).filter(|s| !s.is_empty()),
@@ -118,15 +148,26 @@ fn strumien(a: Adres, o: http::Odpowiedz, tcp: TcpStream) -> Result<Strumien, St
         chunked,
     };
     let tytul = Tytul::default();
-    let surowy = BufReader::with_capacity(16 * 1024, tcp);
-    let tresc: Box<dyn Read + Send> = match (chunked, dlugosc) {
-        (true, _) => Box::new(http::Chunked::new(surowy)),
-        (false, Some(n)) => Box::new(surowy.take(n)),
-        (false, None) => Box::new(surowy),
-    };
+    let tresc = tresc_odpowiedzi(&o, tcp);
     let czytnik: Box<dyn Read + Send> =
         if metaint > 0 { Box::new(icy::Icy::new(tresc, metaint, tytul.clone())) } else { tresc };
     Ok(Strumien { czytnik, info, tytul })
+}
+
+fn czy_chunked(o: &http::Odpowiedz) -> bool {
+    o.naglowek("transfer-encoding")
+        .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"))
+}
+
+/// Treść: `chunked`, `Content-Length` albo do zamknięcia połączenia.
+fn tresc_odpowiedzi(o: &http::Odpowiedz, tcp: TcpStream) -> Box<dyn Read + Send> {
+    let surowy = BufReader::with_capacity(16 * 1024, tcp);
+    let dlugosc = o.naglowek("content-length").and_then(|d| d.parse::<u64>().ok());
+    match (czy_chunked(o), dlugosc) {
+        (true, _) => Box::new(http::Chunked::new(surowy)),
+        (false, Some(n)) => Box::new(surowy.take(n)),
+        (false, None) => Box::new(surowy),
+    }
 }
 
 #[cfg(test)]

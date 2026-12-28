@@ -67,6 +67,8 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 **R1 radia** (gałąź `feat/radio-r1`, na `feat/dns`): crate `native/karmazyn_radio` (HTTP/1.1, przekierowania, chunked, ICY, limity na danych serwera, test losowych danych), `Mp3::z_czytnika` w `karmazyn_dzwiek`, polecenie `radio` w shellu (stacje = atomy w korzeniu `radio`). Bramka `qemu_audio.ps1 -Radio` → `QEMU_AUDIO_RADIO_OK` (pierwszy przebieg: 7,0 s tonu 439,8–440,0 Hz, tytuł `Ton 440 Hz`). Regresja na tej płycie: `qemu_audio`, `qemu_disk`, `qemu_serial`, `qemu_net` — PASS. CI: `cargo test` dla `karmazyn_radio`.
 
+**Katalog stacji** (gałąź `feat/radio-katalog`, na `feat/radio-r1`): `radio szukaj <tekst>` z Radio-Browser jak w Radiozaurze, wyniki `w1…` jako atomy w korzeniu `radio:wyniki`, `radio graj w<nr>`, `radio dodaj <nazwa> w<nr>`, `radio katalog <host[:port]|->`. Na hoście z prawdziwym katalogiem: 20 stacji. Bramka `qemu_audio.ps1 -Radio` (atrapa katalogu: 1 wynik, 2 pominięte, `radio graj w1` gra 440 Hz) → `QEMU_AUDIO_RADIO_OK`; `qemu_serial`, `qemu_disk` PASS; shell 60 testów, radio 14 + gniazdo.
+
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 
 Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).

@@ -56,7 +56,7 @@ fn serwer() -> (u16, std::thread::JoinHandle<Vec<String>>) {
     let port = l.local_addr().unwrap().port();
     let h = std::thread::spawn(move || {
         let mut zapytania = Vec::new();
-        for s in l.incoming().take(10) {
+        for s in l.incoming().take(12) {
             let mut s = s.unwrap();
             let z = czytaj_zapytanie(&mut s);
             let sciezka = z.split_whitespace().nth(1).unwrap_or("").to_string();
@@ -72,6 +72,11 @@ fn serwer() -> (u16, std::thread::JoinHandle<Vec<String>>) {
                 }
                 "/lista.m3u" => b"HTTP/1.1 200 OK\r\nContent-Type: audio/x-mpegurl\r\n\r\nhttp://x/\n".to_vec(),
                 "/petla" => b"HTTP/1.1 301 Moved\r\nLocation: /petla\r\n\r\n".to_vec(),
+                "/json" => {
+                    let mut o = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+                    o.extend(chunked(br#"[{"name":"de1.api.radio-browser.info"}]"#));
+                    o
+                }
                 "/koniec" => break,
                 _ => b"HTTP/1.1 404 Not Found\r\n\r\n".to_vec(),
             };
@@ -113,6 +118,11 @@ fn strumien_z_przekierowaniem_chunked_i_icy() {
     assert!(e.ends_with("HTTP 404"), "{e}");
     let e = karmazyn_radio::polacz(&format!("{adres}/petla"), &rozwiaz, czekanie).err().unwrap();
     assert!(e.contains("za dużo przekierowań"), "{e}");
+    // cała treść (katalog stacji): chunked złożony, limit pilnowany
+    let j = karmazyn_radio::pobierz(&format!("{adres}/json"), &rozwiaz, czekanie, 1024).unwrap();
+    assert_eq!(j, br#"[{"name":"de1.api.radio-browser.info"}]"#);
+    let e = karmazyn_radio::pobierz(&format!("{adres}/json"), &rozwiaz, czekanie, 10).err().unwrap();
+    assert!(e.contains("dłuższa niż 10 B"), "{e}");
     let _ = TcpStream::connect(("127.0.0.1", port)).and_then(|mut k| k.write_all(b"GET /koniec HTTP/1.1\r\n\r\n"));
 
     let zapytania = h.join().unwrap();
@@ -120,4 +130,6 @@ fn strumien_z_przekierowaniem_chunked_i_icy() {
     assert!(pierwsze.starts_with("GET /stacja HTTP/1.1\r\n"));
     assert!(pierwsze.contains(&format!("Host: radio.test:{port}\r\n")));
     assert!(pierwsze.contains("Icy-MetaData: 1\r\n"));
+    let json = zapytania.iter().find(|z| z.starts_with("GET /json ")).unwrap();
+    assert!(!json.contains("Icy-MetaData"), "katalog bez ICY");
 }

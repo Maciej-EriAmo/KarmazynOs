@@ -27,10 +27,12 @@ impl Odpowiedz {
     }
 }
 
-pub fn zapytanie(host: &str, sciezka: &str) -> Vec<u8> {
+/// GET; `icy` prosi serwer radia o metadane ICY w strumieniu.
+pub fn zapytanie(host: &str, sciezka: &str, icy: bool) -> Vec<u8> {
+    let icy = if icy { "Icy-MetaData: 1\r\n" } else { "" };
     format!(
         "GET {sciezka} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: KarmazynOs-radio/0.1\r\n\
-         Accept: */*\r\nIcy-MetaData: 1\r\nConnection: close\r\n\r\n"
+         Accept: */*\r\n{icy}Connection: close\r\n\r\n"
     )
     .into_bytes()
 }
