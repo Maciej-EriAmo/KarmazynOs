@@ -77,6 +77,8 @@ Skrypty `.ps1` uruchamiać z PowerShella, nie przez `pwsh` z Git Basha (tam `lin
 
 **Stacje domyślne w Karmin_DB** (decyzja użytkownika 2026-12-28; gałąź `feat/radio-domyslne`, na `feat/radio-servitor`): bąble `radio_<nazwa>` (`typ = "radio_stacja"`) w świecie `karmin_radio`; `radio domyslne` → `radio:wyniki`, `radio udostepnij`, `radio baza`. Na hoście z żywym `cynober_server.py` i na płycie (`qemu_net.ps1`) PASS; `qemu_serial`, `qemu_audio -Radio` PASS; shell 68. Do zrobienia poza repo: zasiać trzy stacje Radiozaura w produkcyjnym Karmin_DB (lista w planie §6 pkt 3).
 
+**A1 AstraEdit** (gałąź `feat/astra-a1`, na `feat/radio-domyslne`): crate `native/karmazyn_astra` (klawisze, bufor, widok jako siatka komórek — szew do grafiki, edytor); `editor.rs` w shellu = skóra terminala. Testy przeniesione, wyjście ANSI bajt w bajt (bramka `qemu_disk` sprawdza przyrostowe rysowanie `edit`). Zielone: astra 8, shell 63, `qemu_disk`, `qemu_serial`, `qemu_vga` (zrzut obejrzany). CI: `cargo test` astra. Skóra Lua `radio` (R2) czeka na decyzję o prymitywach z argumentami (polityka §5 pkt 5).
+
 ## Sesja 2026-12-21 — Radiozaur i AstraEdit
 
 Plan: [`RADIOZAUR_ASTRAEDIT.md`](RADIOZAUR_ASTRAEDIT.md) (ROADMAP N5).

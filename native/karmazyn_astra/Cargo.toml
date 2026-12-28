@@ -1,0 +1,19 @@
+[package]
+name = "karmazyn_astra"
+version = "0.1.0"
+edition = "2021"
+authors = ["Maciej Mazur"]
+description = "KarmazynOS — AstraEdit: bufor, klawisze i widok edytora (siatka komórek), bez terminala i bez obcych crate'ów"
+license = "MIT"
+repository = "https://github.com/Maciej-EriAmo/KarmazynOs"
+
+[lib]
+name = "karmazyn_astra"
+
+[dependencies]
+# brak: logika edytora nie dotyka nośnika (terminal, okno) — rysuje go skóra
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

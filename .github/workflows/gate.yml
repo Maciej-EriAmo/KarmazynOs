@@ -17,7 +17,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       # ASCII-only step names: Unicode arrows broke Actions ("workflow file issue", 0 jobs)
-      - name: cargo test (slab, substrate, lisp, kafd, cynober, shell, kcc, dzwiek, mp3, radio)
+      - name: cargo test (slab, substrate, lisp, kafd, cynober, shell, kcc, dzwiek, mp3, radio, astra)
         run: |
           cargo test --manifest-path native/karmazyn_slab/Cargo.toml
           cargo test --manifest-path native/karmazyn_substrate/Cargo.toml
@@ -34,6 +34,8 @@ jobs:
           cargo test --manifest-path native/karmazyn_mp3/Cargo.toml
           # minister radia: HTTP/1.1, chunked, ICY; strumien przez gniazdo = PCM z pliku
           cargo test --manifest-path native/karmazyn_radio/Cargo.toml
+          # AstraEdit: bufor, klawisze, widok edytora (bez terminala)
+          cargo test --manifest-path native/karmazyn_astra/Cargo.toml
 
       - name: cargo build release (substrate)
         run: cargo build --release --manifest-path native/karmazyn_substrate/Cargo.toml

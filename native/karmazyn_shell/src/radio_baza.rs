@@ -96,7 +96,7 @@ pub fn parsuj(wyniki: &[serde_json::Value]) -> (Vec<Wynik>, usize) {
         let kraj: String = bezpieczny(tekst(w, "kraj")).chars().take(4).collect();
         out.push(Wynik { nazwa, adres, kraj, kodek: String::new(), bitrate: 0 });
     }
-    out.sort_by(|a, b| a.nazwa.to_lowercase().cmp(&b.nazwa.to_lowercase()));
+    out.sort_by_key(|w| w.nazwa.to_lowercase());
     out.truncate(MAX_STACJI);
     (out, pominiete)
 }
