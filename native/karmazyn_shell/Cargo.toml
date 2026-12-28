@@ -25,6 +25,8 @@ karmazyn_cynober = { path = "../karmazyn_cynober" }
 kcc = { path = "../../toolchain/kcc" }
 # minister dźwięku: ramki PCM jako atomy, wyjście ALSA na płycie
 karmazyn_dzwiek = { path = "../karmazyn_dzwiek" }
+# minister radia: HTTP/1.1 + ICY (strumień MP3 do karmazyn_dzwiek)
+karmazyn_radio = { path = "../karmazyn_radio" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

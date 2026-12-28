@@ -1,6 +1,6 @@
 # Radiozaur i AstraEdit w KarmazynOs — plan
 
-**Stan:** 2026-12-21 · D1–D3 połączone (#142–#144), D4 (#145) połączone, D4b (MPEG-2/2.5) na gałęzi `feat/mp3-lsf` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
+**Stan:** 2026-12-28 · D1–D4b połączone (#142–#146), R1 (radio HTTP/ICY) na gałęzi `feat/radio-r1` · **Mapa:** [`ROADMAP.md`](ROADMAP.md) · **Kanon:** [`KANON.md`](KANON.md)
 
 Dwa programy przechodzą do KarmazynOs jako ministrowie:
 
@@ -111,6 +111,13 @@ radio stan            stacja, tytuł z ICY, w kolejce, ciepłe ramki
 
 ---
 
+### Stan R1 (2026-12-28)
+
+- `native/karmazyn_radio`: `Adres` (tylko `http://`), `http` (nagłówki ≤ 16 KiB, `ICY 200 OK`, `chunked`), `icy` (wycina metadane, `Tytul` bez znaków sterujących), `polacz(adres, rozwiaz, czekanie)` — do 5 przekierowań, odmowa AAC/Ogg/playlist/HTML z powodem. Nazwę hosta rozwiązuje wołający (`dns.rs`).
+- `karmazyn_dzwiek::zrodlo::Mp3::z_czytnika` — dekoder czyta strumień w wątku odtwarzacza; błąd sieci kończy źródło (`Mp3::blad`).
+- Shell: `radio [lista]`, `radio dodaj <nazwa> <url>`, `radio usun <nr|nazwa>`, `radio graj <nr|nazwa|url>`, `radio stop`, `radio stan`. Stacja = atom `stacja` w korzeniu `radio`; ramki w bąblu `dzwiek:radio`. `radio graj` czeka na połączenie i pierwszą ramkę (do 15 s), potem gra w tle. `dzwiek stop` zatrzymuje też radio.
+- Na R2: servitor `radio` (stan i tytuł jako atomy, ponowne połączenie), skóra Lua, Radio-Browser, playlisty m3u/pls, głośność. Lista stacji domyślnych czeka na decyzję (§6 pkt 3).
+
 ## 3. Dźwięk na płycie
 
 Jądro `linux-virt` 6.18 ma moduły `snd`, `snd-timer`, `snd-pcm`, `snd-hda-core`, `snd-hda-codec`, `snd-hda-codec-generic`, `snd-hda-intel` i `virtio_snd` (sprawdzone w `linux-virt-6.18.67-r0.apk`).
@@ -150,7 +157,7 @@ F5 w AstraEdit na płycie = `run` / `tool` na bąblu kodu (Lua, Lisp) w tym samy
 | D3 | Atom 1 s, wątek wyjścia (`dzwiek sinus` w tle, `dzwiek stop`), świat tylko z atomów osiągalnych ✅ | D2 | `qemu_audio.ps1` (dwa tony, stop), `qemu_disk.ps1` (wolny atom poza światem), `cross_check.py` |
 | D4 | `karmazyn_mp3`: Layer III MPEG-1 (CBR/VBR, mono/stereo/MS, bloki krótkie), bez `unsafe`; źródło `zrodlo::Mp3` w `karmazyn_dzwiek` ✅ | — | zgodność z ffmpeg (mpv) 97,6–101 dB SNR, różnica ≤ 1 LSB na 9 wektorach; skróty w `tests/wektory.rs`; losowe uszkodzenia i ucięcia |
 | D4b | MPEG-2/2.5 (LSF: 8–24 kHz, niskie bitrate radia), czynniki skali LSF, intensywność LSF ✅ | D4 | 12 wektorów na 6 częstotliwościach LSF: 97,1–100,9 dB SNR, ≤ 1 LSB; skróty MPEG-2 22,05 kHz i MPEG-2.5 8 kHz w `tests/wektory.rs` |
-| R1 | `karmazyn_radio`: HTTP/1.1 + ICY, stacje jako atomy | D3, D4, DNS ✅ | serwer testowy na hoście (`python -m http.server` z plikiem MP3 i nagłówkami ICY) → `qemu_audio.ps1 -Radio` |
+| R1 | `karmazyn_radio`: HTTP/1.1 (przekierowania, chunked) + ICY, `Mp3::z_czytnika`, polecenie `radio`, stacje jako atomy w korzeniu `radio` ✅ | D3, D4, DNS ✅ | `cargo test` (strumień przez gniazdo = PCM z pliku, losowe dane); `qemu_audio.ps1 -Radio` → `QEMU_AUDIO_RADIO_OK` (atrapy `dns_atrapa.py` + `radio_atrapa.py`, 440 Hz ≥ 3 s, tytuł ICY, https/404 czytelnie) |
 | R2 | Radio-Browser, ulubione, skóra Lua `radio`, servitor `radio` | R1 | jak R1 + wyszukiwanie z atrapą API |
 | R3 | TLS (decyzja: własny czy obcy) | R1 | osobny plan |
 | A1 | `karmazyn_astra` wydzielony z `editor.rs`, shell używa crate'a | — | testy `editor.rs` przeniesione; `qemu_serial.ps1` (edit) |

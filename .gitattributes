@@ -5,3 +5,4 @@
 *.bat text eol=crlf
 # wektory testowe dekodera MP3: bajt w bajt (autocrlf nie może ich ruszać)
 native/karmazyn_mp3/tests/dane/*.mp3 binary
+native/karmazyn_radio/tests/dane/*.mp3 binary

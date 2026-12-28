@@ -1,7 +1,8 @@
 //! Źródła próbek. Każde źródło oddaje PCM i16 w swoim formacie.
 //!
 //! [`Sinus`] (ton do bramek i prób), [`Wav`] (RIFF PCM 16 bit), [`Mp3`]
-//! (własny dekoder `karmazyn_mp3`). Plan: strumień HTTP/ICY dla Radiozaura.
+//! (własny dekoder `karmazyn_mp3`, z pliku albo ze strumienia — radio
+//! z `karmazyn_radio` przez [`Mp3::z_czytnika`]).
 
 use crate::format::Format;
 
@@ -138,37 +139,88 @@ impl Zrodlo for Wav {
     }
 }
 
-/// MP3 z bajtów w pamięci (plik). Dekoder dostaje dane kawałkami, jak
-/// z sieci; format zna się po pierwszej ramce. Ramka w innym formacie niż
+/// Skąd dekoder MP3 bierze bajty.
+enum Dane {
+    Pamiec { dane: Vec<u8>, poz: usize },
+    /// Strumień (np. radio z `karmazyn_radio`): czytany w wątku odtwarzacza.
+    Czytnik(Box<dyn std::io::Read + Send>),
+}
+
+/// MP3 z pliku w pamięci albo ze strumienia. Dekoder dostaje dane
+/// kawałkami; format zna się po pierwszej ramce. Ramka w innym formacie niż
 /// pierwsza (zmiana częstotliwości albo kanałów) kończy źródło.
 pub struct Mp3 {
     dekoder: karmazyn_mp3::Dekoder,
-    dane: Vec<u8>,
-    poz: usize,
+    dane: Dane,
     format: Format,
     gotowe: Vec<i16>,
     koniec: bool,
     /// Ramki odrzucone z powodu zmiany formatu.
     pub inny_format: bool,
+    /// Błąd odczytu strumienia, który go zakończył (sieć, czas).
+    pub blad: Option<String>,
 }
 
 const MP3_KAWALEK: usize = 16 * 1024;
 
 impl Mp3 {
     pub fn z_bajtow(dane: Vec<u8>) -> Result<Self, String> {
+        Self::nowy(Dane::Pamiec { dane, poz: 0 })
+    }
+
+    /// Ze strumienia. Czeka na pierwszą ramkę (format), więc blokuje, dopóki
+    /// strumień jej nie przyśle albo nie zgłosi błędu czasu.
+    pub fn z_czytnika(r: Box<dyn std::io::Read + Send>) -> Result<Self, String> {
+        Self::nowy(Dane::Czytnik(r))
+    }
+
+    fn nowy(dane: Dane) -> Result<Self, String> {
         let mut m = Self {
             dekoder: karmazyn_mp3::Dekoder::new(),
             dane,
-            poz: 0,
             format: Format::CD,
             gotowe: Vec::new(),
             koniec: false,
             inny_format: false,
+            blad: None,
         };
-        let r = m.nastepna_ramka()?.ok_or("mp3: brak ramek MPEG Layer III")?;
+        let Some(r) = m.nastepna_ramka()? else {
+            return Err(match m.blad.take() {
+                Some(e) => format!("mp3: {e}"),
+                None => "mp3: brak ramek MPEG Layer III".into(),
+            });
+        };
         m.format = Format::new(r.czestotliwosc, r.kanaly)?;
         m.gotowe = r.probki;
         Ok(m)
+    }
+
+    /// Następny kawałek bajtów; pusty = koniec danych.
+    fn dolej(&mut self) -> Vec<u8> {
+        match &mut self.dane {
+            Dane::Pamiec { dane, poz } => {
+                let k = (*poz + MP3_KAWALEK).min(dane.len());
+                let v = dane[*poz..k].to_vec();
+                *poz = k;
+                v
+            }
+            Dane::Czytnik(r) => {
+                let mut b = vec![0u8; MP3_KAWALEK];
+                loop {
+                    match r.read(&mut b) {
+                        Ok(n) => {
+                            b.truncate(n);
+                            return b;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            self.blad = Some(e.to_string());
+                            return Vec::new();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn nastepna_ramka(&mut self) -> Result<Option<karmazyn_mp3::Ramka>, String> {
@@ -176,17 +228,16 @@ impl Mp3 {
             if let Some(r) = self.dekoder.ramka().map_err(|e| e.to_string())? {
                 return Ok(Some(r));
             }
-            if self.poz >= self.dane.len() {
-                if self.koniec {
-                    return Ok(None);
-                }
+            if self.koniec {
+                return Ok(None);
+            }
+            let kawalek = self.dolej();
+            if kawalek.is_empty() {
                 self.koniec = true;
                 self.dekoder.zakoncz();
                 continue;
             }
-            let k = (self.poz + MP3_KAWALEK).min(self.dane.len());
-            self.dekoder.dopisz(&self.dane[self.poz..k]);
-            self.poz = k;
+            self.dekoder.dopisz(&kawalek);
         }
     }
 }
@@ -270,6 +321,50 @@ mod tests {
             n += c.len();
         }
         assert_eq!(n, karmazyn_mp3::dekoduj_wszystko(lsf).unwrap().probki.len());
+    }
+
+    /// Czytnik oddający po `po` bajtów, potem (opcjonalnie) błąd zamiast końca.
+    struct Kroplami {
+        dane: Vec<u8>,
+        poz: usize,
+        po: usize,
+        blad_na_koncu: bool,
+    }
+
+    impl std::io::Read for Kroplami {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.poz >= self.dane.len() {
+                if self.blad_na_koncu {
+                    return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "cisza serwera"));
+                }
+                return Ok(0);
+            }
+            let n = buf.len().min(self.po).min(self.dane.len() - self.poz);
+            buf[..n].copy_from_slice(&self.dane[self.poz..self.poz + n]);
+            self.poz += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn mp3_ze_strumienia_jak_z_pliku() {
+        let dane = include_bytes!("../../karmazyn_mp3/tests/dane/krotki_mono64.mp3").to_vec();
+        let wzor = karmazyn_mp3::dekoduj_wszystko(&dane).unwrap();
+        for blad_na_koncu in [false, true] {
+            let r = Kroplami { dane: dane.clone(), poz: 0, po: 333, blad_na_koncu };
+            let mut m = Mp3::z_czytnika(Box::new(r)).unwrap();
+            let mut got = Vec::new();
+            while let Some(c) = m.czytaj(999) {
+                got.extend(c);
+            }
+            // błąd po wszystkich danych: ostatnia ramka i tak jest zdekodowana
+            assert_eq!(got, wzor.probki);
+            assert_eq!(m.blad.is_some(), blad_na_koncu);
+        }
+        // strumień milczy od początku: błąd czasu w komunikacie
+        let r = Kroplami { dane: Vec::new(), poz: 0, po: 1, blad_na_koncu: true };
+        let e = Mp3::z_czytnika(Box::new(r)).err().unwrap();
+        assert!(e.contains("cisza serwera"), "{e}");
     }
 
     #[test]

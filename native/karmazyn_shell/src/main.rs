@@ -20,6 +20,7 @@ mod kompilator;
 mod dhcp;
 mod dns;
 mod net;
+mod radio;
 mod security;
 mod servitor;
 
@@ -96,6 +97,8 @@ struct App {
     journal: std::cell::Cell<bool>,
     /// Dźwięk grany w tle (`dzwiek sinus`); wątek tylko przenosi próbki.
     dzwiek: RefCell<Option<karmazyn_dzwiek::odtwarzacz::Gra>>,
+    /// Radio grane przez `dzwiek` (stacja, opis, tytuł ICY).
+    radio: RefCell<Option<radio::Sesja>>,
 }
 
 fn main() {
@@ -142,6 +145,7 @@ fn main() {
         synced: std::cell::Cell::new(0),
         journal: std::cell::Cell::new(false),
         dzwiek: RefCell::new(None),
+        radio: RefCell::new(None),
     };
     let disk_line = open_disk(&mut app);
     // Ziarno wchodzi do świata tylko na płycie (PID 1). Na hoście shell
@@ -424,6 +428,8 @@ fn dispatch(app: &App, line: &str) -> Outcome {
         servitor_cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("dzwiek") {
         dzwiek_cmd(app, &parts)
+    } else if head.eq_ignore_ascii_case("radio") {
+        radio::cmd(app, &parts)
     } else if head.eq_ignore_ascii_case("tick") {
         shell_tick(app, &parts)
     } else if head.eq_ignore_ascii_case("settle") {
@@ -762,16 +768,22 @@ fn dzwiek_cmd(app: &App, parts: &[&str]) -> Outcome {
                 None => format!("{u}; cisza"),
             })
         }
-        Some("stop") => match app.dzwiek.borrow_mut().take() {
-            Some(g) => g.zatrzymaj().map(|s| format!("zatrzymano po {} ms", s.zagrane_ms)),
-            None => Ok("cisza".into()),
-        },
+        Some("stop") => {
+            // zatrzymuje też radio (ten sam odtwarzacz)
+            app.radio.borrow_mut().take();
+            let gra = app.dzwiek.borrow_mut().take();
+            match gra {
+                Some(g) => g.zatrzymaj().map(|s| format!("zatrzymano po {} ms", s.zagrane_ms)),
+                None => Ok("cisza".into()),
+            }
+        }
         Some("sinus") => {
             let hz = parts.get(2).and_then(|s| s.parse::<f64>().ok());
             let ms = parts.get(3).and_then(|s| s.parse::<u64>().ok());
             match (hz, ms) {
                 (Some(hz), Some(ms)) if ms > 0 && ms <= DZWIEK_MAX_MS => (|| {
-                    // poprzedni dźwięk oddaje urządzenie, zanim otworzy je nowy
+                    // poprzedni dźwięk (także radio) oddaje urządzenie, zanim otworzy je nowy
+                    app.radio.borrow_mut().take();
                     if let Some(g) = app.dzwiek.borrow_mut().take() {
                         let _ = g.zatrzymaj();
                     }
@@ -2307,6 +2319,10 @@ fn print_help() {
   net dhcp [iface]              adres, maska, brama z DHCP; dzierżawa = atom dhcp w bąblu net;
                                 servitor dhcp odnawia ją po T1 (karmazyn.net.odnow)
   net dhcp pokaż                dzierżawa zapisana w świecie
+  radio [lista]                 stacje (atomy w korzeniu radio)
+  radio dodaj <nazwa> <url>     stacja http://… (https: jeszcze nie)
+  radio usun <nr|nazwa>         odpina stację
+  radio graj <nr|nazwa|url>     strumień MP3 (HTTP/ICY) gra w tle; radio stop · radio stan (tytuł ICY)
   net dns [nazwa]               serwery DNS i pamięć / adres IPv4 nazwy (własny resolver PID 1)
   net dns serwer <adres[:port]> serwer w świecie (atom resolver w net); `-` usuwa;
                                 bez niego KARMAZYN_DNS, potem dns= z dzierżawy DHCP
